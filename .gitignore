@@ -1,0 +1,30 @@
+# 依赖与构建产物
+node_modules/
+dist/
+release/
+*.tsbuildinfo
+
+# 本地运行时数据与验证产物（可用 npm run verify:* 重新生成）
+exports/
+userdata/
+*.log
+
+# 编辑器与系统文件
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# 本地环境变量
+.env
+.env.*
+
+# 第三方源码归档与验证脚本不需要的 LVGL 大目录
+# （vendor/lvgl-8.3.11 仅保留根头文件、src/ 与许可证，供 verify:lvgl / verify:arm 真实编译使用）
+vendor/lvgl-8.3.11.tar.gz
+vendor/lvgl-8.3.11/demos/
+vendor/lvgl-8.3.11/examples/
+vendor/lvgl-8.3.11/docs/
+vendor/lvgl-8.3.11/tests/
+vendor/lvgl-8.3.11/env_support/
+vendor/lvgl-8.3.11/scripts/

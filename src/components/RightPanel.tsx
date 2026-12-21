@@ -1,0 +1,625 @@
+import { useEffect, useState } from 'react';
+import type { ReactNode } from 'react';
+import {
+  ChevronDown, ChevronRight, Plus, Trash2, Copy, ClipboardPaste, AlignLeft, AlignCenter, AlignRight, Move, SlidersHorizontal, Info, MousePointerClick,
+} from 'lucide-react';
+import { useEditor, type AlignKind } from '../store/editorStore';
+import type { Action, ColorProp, EventTrigger, Widget } from '../types';
+import { ACTION_LABELS, EVENT_LABELS } from '../core/defaults';
+import { bindingSupported } from '../core/codegen/variables';
+import { WidgetTypeIcon } from './WidgetIcon';
+import { fontCssFamily } from '../core/assets';
+import { screenDims } from '../core/defaults';
+
+function Section({ title, children, defaultOpen = true, right }: { title: string; children: ReactNode; defaultOpen?: boolean; right?: ReactNode }) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <div className="prop-section">
+      <button className="prop-section-head" onClick={() => setOpen(!open)} type="button">
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>{open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}{title}</span>
+        {right}
+      </button>
+      {open && <div className="prop-section-body">{children}</div>}
+    </div>
+  );
+}
+
+function Row({ label, children }: { label: string; children: ReactNode }) {
+  return <div className="field-row"><label title={label}>{label}</label><div className="field-inline">{children}</div></div>;
+}
+
+export function ColorField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const [text, setText] = useState(value || '#000000');
+  useEffect(() => { setText(value || '#000000'); }, [value]);
+  const hex = /^#[0-9a-fA-F]{6}$/.test(text) ? text : (value || '#000000');
+  return (
+    <div className="color-field" style={{ flex: 1 }}>
+      <label className="color-swatch" style={{ background: hex }}>
+        <input type="color" value={hex} onChange={(e) => { setText(e.target.value); onChange(e.target.value); }} />
+      </label>
+      <input
+        className="input color-hex"
+        value={text}
+        onChange={(e) => {
+          let v = e.target.value.trim();
+          if (v && !v.startsWith('#')) v = '#' + v;
+          setText(v);
+          if (/^#[0-9a-fA-F]{6}$/.test(v)) onChange(v.toLowerCase());
+        }}
+        onBlur={() => setText(value || '#000000')}
+        spellCheck={false}
+      />
+    </div>
+  );
+}
+
+export function NumField({ value, onChange, min, max, step = 1, width, placeholder, disabled, suffix }: { value: number; onChange: (n: number) => void; min?: number; max?: number; step?: number; width?: number | string; placeholder?: string; disabled?: boolean; suffix?: string }) {
+  const [text, setText] = useState(String(value));
+  useEffect(() => { setText(String(value)); }, [value]);
+  const commit = (raw: string) => {
+    setText(raw);
+    if (raw.trim() === '') return;
+    let n = Number(raw);
+    if (!Number.isFinite(n)) return;
+    if (min !== undefined) n = Math.max(min, n);
+    if (max !== undefined) n = Math.min(max, n);
+    if (step && step >= 1) n = Math.round(n / step) * step;
+    onChange(n);
+  };
+  return (
+    <div className="num-field" style={width !== undefined ? { width, flex: '0 0 auto' } : { flex: 1 }}>
+      <input
+        className="input" type="number" value={text} step={step} min={min} max={max} placeholder={placeholder} disabled={disabled}
+        style={{ flex: 1, minWidth: 0 }}
+        onChange={(e) => commit(e.target.value)}
+        onBlur={() => { if (text.trim() === '' || !Number.isFinite(Number(text))) setText(String(value)); }}
+      />
+      {suffix && <span className="unit">{suffix}</span>}
+    </div>
+  );
+}
+
+function PointsEditor({ points, onChange }: { points: number[]; onChange: (p: number[]) => void }) {
+  const [text, setText] = useState(points.join(', '));
+  useEffect(() => { setText(points.join(', ')); }, [points]);
+  const commit = () => {
+    const arr = text.split(/[,\s，]+/).map((s) => Number(s)).filter((n) => Number.isFinite(n));
+    if (arr.length >= 2) onChange(arr.slice(0, 64)); else setText(points.join(', '));
+  };
+  return <textarea className="textarea mono" rows={2} value={text} onChange={(e) => setText(e.target.value)} onBlur={commit} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commit(); } }} title="以逗号分隔的初始数据点（至少 2 个）" />;
+}
+
+const INTERACTIVE_TWO_WAY = ['slider', 'bar', 'arc', 'switch', 'checkbox', 'dropdown', 'textarea'];
+
+function makeDefaultAction(type: Action['type'], project: ReturnType<typeof useEditor.getState>['project'], pageId: string): Action {
+  const page = project.pages.find((p) => p.id === pageId) ?? project.pages[0];
+  const first = page?.widgets[0]?.id ?? '';
+  const firstVar = project.variables[0];
+  switch (type) {
+    case 'goto_page': return { type: 'goto_page', pageId: project.pages.find((p) => p.id !== pageId)?.id ?? project.pages[0].id };
+    case 'go_back': return { type: 'go_back' };
+    case 'set_text': return { type: 'set_text', targetId: first, text: '' };
+    case 'set_color': return { type: 'set_color', targetId: first, colorProp: 'text', color: '#22c55e' };
+    case 'set_visible': return { type: 'set_visible', targetId: first, visible: false };
+    case 'set_var': return { type: 'set_var', variableId: firstVar?.id ?? '', value: firstVar?.type === 'bool' ? 'false' : firstVar?.type === 'string' ? '' : '0' };
+    case 'add_var': return { type: 'add_var', variableId: project.variables.find((v) => v.type === 'int' || v.type === 'float')?.id ?? firstVar?.id ?? '', delta: '1' };
+    case 'call_c': return { type: 'call_c', functionName: '' };
+    default: return { type: 'go_back' };
+  }
+}
+
+function EventsEditor({ widget }: { widget: Widget }) {
+  const project = useEditor((s) => s.project);
+  const activePageId = useEditor((s) => s.activePageId);
+  const addEvent = useEditor((s) => s.addEvent);
+  const updateEvent = useEditor((s) => s.updateEvent);
+  const removeEvent = useEditor((s) => s.removeEvent);
+  const addAction = useEditor((s) => s.addAction);
+  const updateAction = useEditor((s) => s.updateAction);
+  const removeAction = useEditor((s) => s.removeAction);
+  const page = project.pages.find((p) => p.id === activePageId) ?? project.pages[0];
+  const allWidgets = page?.widgets ?? [];
+  const textCapableTypes = ['label', 'button', 'value', 'checkbox', 'textarea'];
+
+  const targetSelect = (value: string, onPick: (id: string) => void) => (
+    <select className="select" value={value} onChange={(e) => onPick(e.target.value)}>
+      <option value="">— 选择控件 —</option>
+      {allWidgets.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+    </select>
+  );
+
+  return (
+    <div>
+      {widget.events.length === 0 && <div className="hint" style={{ marginBottom: 8 }}>尚未配置触摸事件。可添加点击、长按、按下、松开、数值改变等事件，并编排多个动作（无需写代码）。</div>}
+      {widget.events.map((ev) => (
+        <div className="event-card" key={ev.id} data-testid={`event-card-${ev.id}`}>
+          <div className="event-head">
+            <span style={{ color: 'var(--accent-2)', display: 'grid', placeItems: 'center' }}><MousePointerClick size={13} /></span>
+            <select className="select" value={ev.trigger} onChange={(e) => updateEvent(widget.id, ev.id, { trigger: e.target.value as EventTrigger })}>
+              {Object.entries(EVENT_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+            </select>
+            <button className="mini-btn danger" title="删除事件" onClick={() => removeEvent(widget.id, ev.id)}><Trash2 size={13} /></button>
+          </div>
+          {ev.actions.map((a, idx) => (
+            <div className="action-row" key={idx} data-testid={`action-row-${idx}`}>
+              <div className="action-line">
+                <span className="badge" style={{ flex: '0 0 auto' }}>{idx + 1}</span>
+                <select
+                  className="select"
+                  value={a.type}
+                  onChange={(e) => updateAction(widget.id, ev.id, idx, makeDefaultAction(e.target.value as Action['type'], project, activePageId))}
+                >
+                  {Object.entries(ACTION_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                </select>
+                <button className="mini-btn danger" title="删除动作" onClick={() => removeAction(widget.id, ev.id, idx)}><Trash2 size={13} /></button>
+              </div>
+              <div className="action-params" style={{ gridTemplateColumns: '1fr' }}>
+                {a.type === 'goto_page' && (
+                  <select className="select" value={a.pageId} onChange={(e) => updateAction(widget.id, ev.id, idx, { ...a, pageId: e.target.value })}>
+                    {project.pages.map((p) => <option key={p.id} value={p.id}>{p.name}{p.id === activePageId ? '（当前页）' : ''}</option>)}
+                  </select>
+                )}
+                {a.type === 'go_back' && <div className="hint">返回上一个访问过的页面（页面导航历史栈）。</div>}
+                {a.type === 'set_text' && (
+                  <>
+                    {targetSelect(a.targetId, (id) => updateAction(widget.id, ev.id, idx, { ...a, targetId: id }))}
+                    <input className="input" placeholder="新的文字内容" value={a.text} onChange={(e) => updateAction(widget.id, ev.id, idx, { ...a, text: e.target.value })} />
+                    {a.targetId && !textCapableTypes.includes(allWidgets.find((w) => w.id === a.targetId)?.type ?? '') && <div className="warn-text">目标控件不是文字类控件，导出时该动作会被跳过。</div>}
+                  </>
+                )}
+                {a.type === 'set_color' && (
+                  <>
+                    {targetSelect(a.targetId, (id) => updateAction(widget.id, ev.id, idx, { ...a, targetId: id }))}
+                    <div className="field-inline">
+                      <select className="select" style={{ width: 86 }} value={a.colorProp} onChange={(e) => updateAction(widget.id, ev.id, idx, { ...a, colorProp: e.target.value as ColorProp })}>
+                        <option value="bg">背景色</option>
+                        <option value="text">文字色</option>
+                        <option value="border">边框色</option>
+                        <option value="color">强调色</option>
+                      </select>
+                      <ColorField value={a.color} onChange={(c) => updateAction(widget.id, ev.id, idx, { ...a, color: c })} />
+                    </div>
+                  </>
+                )}
+                {a.type === 'set_visible' && (
+                  <div className="field-inline">
+                    {targetSelect(a.targetId, (id) => updateAction(widget.id, ev.id, idx, { ...a, targetId: id }))}
+                    <select className="select" style={{ width: 84 }} value={a.visible ? '1' : '0'} onChange={(e) => updateAction(widget.id, ev.id, idx, { ...a, visible: e.target.value === '1' })}>
+                      <option value="1">显示</option>
+                      <option value="0">隐藏</option>
+                    </select>
+                  </div>
+                )}
+                {a.type === 'set_var' && (
+                  <>
+                    <select className="select" value={a.variableId} onChange={(e) => updateAction(widget.id, ev.id, idx, { ...a, variableId: e.target.value })}>
+                      <option value="">— 选择变量 —</option>
+                      {project.variables.map((v) => <option key={v.id} value={v.id}>{v.name}（{v.type}）</option>)}
+                    </select>
+                    <input className="input" placeholder="写入值（如 true / 1200 / 文本）" value={a.value} onChange={(e) => updateAction(widget.id, ev.id, idx, { ...a, value: e.target.value })} />
+                  </>
+                )}
+                {a.type === 'add_var' && (
+                  <>
+                    <select className="select" value={a.variableId} onChange={(e) => updateAction(widget.id, ev.id, idx, { ...a, variableId: e.target.value })}>
+                      <option value="">— 选择变量 —</option>
+                      {project.variables.map((v) => <option key={v.id} value={v.id}>{v.name}（{v.type}）</option>)}
+                    </select>
+                    <input className="input" placeholder="增量，例如 1 或 -10" value={a.delta} onChange={(e) => updateAction(widget.id, ev.id, idx, { ...a, delta: e.target.value })} />
+                  </>
+                )}
+                {a.type === 'call_c' && (
+                  <>
+                    <input className="input mono" placeholder="例如 Motor_Start" value={a.functionName} onChange={(e) => updateAction(widget.id, ev.id, idx, { ...a, functionName: e.target.value })} />
+                    <div className="hint">生成 <code>{a.functionName || 'FuncName'}();</code>，在 <code>ui_user.c</code> 中实现 <code>void {a.functionName || 'FuncName'}(void)</code>；模拟器中只记录调用日志。</div>
+                  </>
+                )}
+              </div>
+            </div>
+          ))}
+          <div style={{ padding: 6 }}>
+            <button className="btn sm block" onClick={() => addAction(widget.id, ev.id, makeDefaultAction('call_c', project, activePageId))}><Plus size={13} /> 添加动作</button>
+          </div>
+        </div>
+      ))}
+      <button className="btn sm block" data-testid="add-event" onClick={() => addEvent(widget.id, 'click')}><Plus size={13} /> 添加事件</button>
+    </div>
+  );
+}
+
+function BindingEditor({ widget }: { widget: Widget }) {
+  const project = useEditor((s) => s.project);
+  const updateWidget = useEditor((s) => s.updateWidget);
+  if (!bindingSupported(widget)) {
+    return <div className="hint">当前控件类型「{widget.type}」不支持直接变量绑定。可通过触摸事件动作修改变量或控件属性。</div>;
+  }
+  const b = widget.binding;
+  const targetVar = b ? project.variables.find((v) => v.id === b.variableId) : undefined;
+  const canTwoWay = INTERACTIVE_TWO_WAY.includes(widget.type);
+  const mapText: Record<string, string> = {
+    label: '变量 → 文本（只读显示）', button: '变量 → 按钮文字', value: '变量 → 数值（按小数位与单位格式化）',
+    slider: '变量 ⇄ 滑块数值', bar: '变量 → 进度条数值', arc: '变量 → 圆弧数值', switch: '变量 ⇄ 开关状态', checkbox: '变量 ⇄ 勾选状态',
+    led: '变量 → 点亮 / 熄灭', dropdown: '变量 ⇄ 选中项索引', textarea: '变量 ⇄ 输入框文字', chart: '变量 → 实时曲线追加数据点',
+  };
+  return (
+    <>
+      <Row label="绑定变量">
+        <select className="select" data-testid="binding-variable" value={b?.variableId ?? ''} onChange={(e) => {
+          const vid = e.target.value;
+          if (!vid) { updateWidget(widget.id, { binding: null }); return; }
+          updateWidget(widget.id, { binding: { variableId: vid, mode: b?.mode ?? (canTwoWay ? 'twoWay' : 'readOnly') } });
+        }}>
+          <option value="">不绑定</option>
+          {project.variables.map((v) => <option key={v.id} value={v.id}>{v.name}（{v.type}）</option>)}
+        </select>
+      </Row>
+      {b && (
+        <Row label="绑定方向">
+          <select className="select" value={b.mode} onChange={(e) => updateWidget(widget.id, { binding: { ...b, mode: e.target.value as 'twoWay' | 'readOnly' } })}>
+            <option value="readOnly">只读（变量 → 控件）</option>
+            <option value="twoWay" disabled={!canTwoWay}>双向（变量 ⇄ 控件）</option>
+          </select>
+        </Row>
+      )}
+      <div className="hint">
+        {b ? mapText[widget.type] ?? '变量与控件属性同步' : '选择变量后自动按控件类型映射绑定属性。'}
+        {widget.type === 'chart' && b && ' 变量每次变化时追加一个数据点（保持与初始点数相同的窗口长度）。'}
+        {widget.type === 'textarea' && b && targetVar && targetVar.type !== 'string' && ' 输入框双向绑定仅对 string 变量生效，导出时只做只读同步。'}
+      </div>
+    </>
+  );
+}
+
+function SingleInspector({ widget }: { widget: Widget }) {
+  const project = useEditor((s) => s.project);
+  const activePageId = useEditor((s) => s.activePageId);
+  const updateWidget = useEditor((s) => s.updateWidget);
+  const renameWidget = useEditor((s) => s.renameWidget);
+  const duplicateSelected = useEditor((s) => s.duplicateSelected);
+  const deleteSelected = useEditor((s) => s.deleteSelected);
+  const panels = project.pages.find((p) => p.id === activePageId);
+  const upd = (patch: Partial<Widget>) => updateWidget(widget.id, patch);
+  const fontAssets = project.assets.filter((a) => a.kind === 'font');
+  const imageAssets = project.assets.filter((a) => a.kind === 'image');
+  const { width: W, height: H } = screenDims(project.screen);
+  const textWidgets = ['label', 'button', 'checkbox', 'textarea', 'dropdown', 'value', 'keypad'];
+  const showsText = textWidgets.includes(widget.type);
+  const isValue = widget.type === 'value';
+
+  return (
+    <>
+      <div className="prop-header">
+        <div className="type-icon"><WidgetTypeIcon type={widget.type} /></div>
+        <input className="widget-name" value={widget.name} onChange={(e) => renameWidget(widget.id, e.target.value)} title="控件名称（双击修改）" />
+        <button className="mini-btn" title="创建副本 (Ctrl+D)" onClick={() => duplicateSelected()}><Copy size={14} /></button>
+        <button className="mini-btn danger" title="删除 (Delete)" onClick={() => deleteSelected()}><Trash2 size={14} /></button>
+      </div>
+
+      <Section title="基础属性">
+        <div className="grid-2">
+          <Row label="X"><NumField value={widget.x} min={0} max={W - 1} onChange={(n) => upd({ x: n })} /></Row>
+          <Row label="Y"><NumField value={widget.y} min={0} max={H - 1} onChange={(n) => upd({ y: n })} /></Row>
+          <Row label="宽度"><NumField value={widget.w} min={8} max={W} onChange={(n) => upd({ w: n })} /></Row>
+          <Row label="高度"><NumField value={widget.h} min={8} max={H} onChange={(n) => upd({ h: n })} /></Row>
+        </div>
+        <div className="field-inline" style={{ gap: 14 }}>
+          <label className="check-row"><input type="checkbox" checked={widget.locked ?? false} onChange={(e) => upd({ locked: e.target.checked })} /> 锁定位置</label>
+          <label className="check-row"><input type="checkbox" checked={widget.visible} onChange={(e) => upd({ visible: e.target.checked })} /> 可见</label>
+          <label className="check-row"><input type="checkbox" checked={widget.opacity === 100} onChange={(e) => upd({ opacity: e.target.checked ? 100 : 70 })} /> 不透明</label>
+        </div>
+        <Row label="整体透明"><div className="field-inline"><input type="range" min={0} max={100} value={widget.opacity} onChange={(e) => upd({ opacity: Number(e.target.value) })} style={{ flex: 1 }} /><span style={{ width: 34, textAlign: 'right', fontSize: 11.5, color: 'var(--muted)' }}>{widget.opacity}%</span></div></Row>
+      </Section>
+
+      <Section title="外观属性" defaultOpen={widget.type !== 'label'}>
+        <Row label="背景颜色"><ColorField value={widget.bgColor} onChange={(v) => upd({ bgColor: v })} /></Row>
+        <Row label="背景透明"><div className="field-inline"><input type="range" min={0} max={100} value={widget.bgOpacity} onChange={(e) => upd({ bgOpacity: Number(e.target.value) })} style={{ flex: 1 }} /><span style={{ width: 34, textAlign: 'right', fontSize: 11.5, color: 'var(--muted)' }}>{widget.bgOpacity}%</span></div></Row>
+        <div className="grid-2">
+          <Row label="边框颜色"><ColorField value={widget.borderColor} onChange={(v) => upd({ borderColor: v })} /></Row>
+          <Row label="边框宽度"><NumField value={widget.borderWidth} min={0} max={20} onChange={(n) => upd({ borderWidth: n })} suffix="px" /></Row>
+          <Row label="圆角"><NumField value={widget.radius} min={0} max={Math.floor(Math.min(widget.w, widget.h) / 2 || 100)} onChange={(n) => upd({ radius: n })} /></Row>
+        </div>
+        <div className="field-inline"><label className="check-row"><input type="checkbox" checked={widget.shadowEnabled} onChange={(e) => upd({ shadowEnabled: e.target.checked })} /> 启用阴影</label></div>
+        {widget.shadowEnabled && (
+          <>
+            <Row label="阴影颜色"><ColorField value={widget.shadowColor} onChange={(v) => upd({ shadowColor: v })} /></Row>
+            <div className="grid-3">
+              <Row label="模糊"><NumField value={widget.shadowWidth} min={0} max={60} onChange={(n) => upd({ shadowWidth: n })} /></Row>
+              <Row label="X 偏移"><NumField value={widget.shadowOffsetX} min={-40} max={40} onChange={(n) => upd({ shadowOffsetX: n })} /></Row>
+              <Row label="Y 偏移"><NumField value={widget.shadowOffsetY} min={-40} max={40} onChange={(n) => upd({ shadowOffsetY: n })} /></Row>
+            </div>
+          </>
+        )}
+      </Section>
+
+      <Section title={isValue ? '数值与文本' : '文本属性'}>
+        {showsText && (
+          <>
+            {widget.type === 'checkbox' && <Row label="文字"><input className="input" value={widget.text} onChange={(e) => upd({ text: e.target.value })} /></Row>}
+            {widget.type === 'button' && <Row label="按钮文字"><input className="input" value={widget.text} onChange={(e) => upd({ text: e.target.value })} /></Row>}
+            {widget.type === 'label' && <div><textarea className="textarea" rows={2} value={widget.text} placeholder="文本内容（支持换行）" onChange={(e) => upd({ text: e.target.value })} /></div>}
+            {widget.type === 'textarea' && <Row label="默认文字"><input className="input" value={widget.text} onChange={(e) => upd({ text: e.target.value })} /></Row>}
+            <Row label="文字颜色"><ColorField value={widget.textColor} onChange={(v) => upd({ textColor: v })} /></Row>
+            <div className="grid-2">
+              <Row label="字号"><NumField value={widget.fontSize} min={6} max={128} onChange={(n) => upd({ fontSize: n })} suffix="px" /></Row>
+              <Row label="对齐">
+                <select className="select" value={widget.textAlign} onChange={(e) => upd({ textAlign: e.target.value as Widget['textAlign'] })}>
+                  <option value="left">左对齐</option><option value="center">居中</option><option value="right">右对齐</option>
+                </select>
+              </Row>
+            </div>
+            <Row label="字体">
+              <select className="select" value={widget.fontFamily} onChange={(e) => upd({ fontFamily: e.target.value })}>
+                <option value="default">默认 LVGL 字体（不含中文）</option>
+                {fontAssets.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+              </select>
+            </Row>
+            {widget.type === 'keypad' && <Row label="按键文字色"><ColorField value={widget.textColor} onChange={(v) => upd({ textColor: v })} /></Row>}
+          </>
+        )}
+        {isValue && (
+          <>
+            <Row label="数值"><NumField value={widget.value ?? 0} step={0.1} onChange={(n) => upd({ value: n })} /></Row>
+            <div className="grid-2">
+              <Row label="小数位"><NumField value={widget.decimals ?? 0} min={0} max={4} onChange={(n) => upd({ decimals: n })} /></Row>
+              <Row label="单位"><input className="input" value={widget.unit ?? ''} placeholder="℃ / RPM" onChange={(e) => upd({ unit: e.target.value })} /></Row>
+            </div>
+            <Row label="数值颜色"><ColorField value={widget.textColor} onChange={(v) => upd({ textColor: v })} /></Row>
+            <div className="grid-2">
+              <Row label="字号"><NumField value={widget.fontSize} min={6} max={128} onChange={(n) => upd({ fontSize: n })} suffix="px" /></Row>
+              <Row label="对齐">
+                <select className="select" value={widget.textAlign} onChange={(e) => upd({ textAlign: e.target.value as Widget['textAlign'] })}>
+                  <option value="left">左</option><option value="center">中</option><option value="right">右</option>
+                </select>
+              </Row>
+            </div>
+            <Row label="字体">
+              <select className="select" value={widget.fontFamily} onChange={(e) => upd({ fontFamily: e.target.value })}>
+                <option value="default">默认 LVGL 字体（不含中文）</option>
+                {fontAssets.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+              </select>
+            </Row>
+          </>
+        )}
+        {!showsText && !isValue && <div className="hint">当前控件类型没有文本属性。</div>}
+      </Section>
+
+      {widget.type === 'image' && (
+        <Section title="图片设置">
+          <Row label="图片素材">
+            <select className="select" value={widget.imageAssetId ?? ''} onChange={(e) => upd({ imageAssetId: e.target.value })}>
+              <option value="">— 未选择 —</option>
+              {imageAssets.map((a) => <option key={a.id} value={a.id}>{a.name}（{a.width}×{a.height}）</option>)}
+            </select>
+          </Row>
+          <Row label="适应方式">
+            <select className="select" value={widget.fit ?? 'contain'} onChange={(e) => upd({ fit: e.target.value as Widget['fit'] })}>
+              <option value="contain">等比适应 Contain</option>
+              <option value="cover">等比填充 Cover</option>
+              <option value="stretch">拉伸 Stretch</option>
+            </select>
+          </Row>
+          <div className="hint">PNG/JPG/SVG 等素材在导出时转为 RGB565；带透明通道的素材自动输出 RGB565+Alpha。LVGL 端以等比缩放近似适配。</div>
+        </Section>
+      )}
+
+      {widget.type === 'switch' && (
+        <Section title="开关属性">
+          <label className="check-row"><input type="checkbox" checked={!!widget.checked} onChange={(e) => upd({ checked: e.target.checked })} /> 默认打开</label>
+          <Row label="开启颜色"><ColorField value={widget.color} onChange={(v) => upd({ color: v })} /></Row>
+          <Row label="轨道颜色"><ColorField value={widget.trackColor ?? '#22344d'} onChange={(v) => upd({ trackColor: v })} /></Row>
+          <Row label="滑块颜色"><ColorField value={widget.knobColor ?? '#f8fafc'} onChange={(v) => upd({ knobColor: v })} /></Row>
+        </Section>
+      )}
+
+      {(widget.type === 'slider' || widget.type === 'bar' || widget.type === 'arc') && (
+        <Section title="数值范围与样式">
+          <div className="grid-3">
+            <Row label="最小"><NumField value={widget.min ?? 0} onChange={(n) => upd({ min: n })} /></Row>
+            <Row label="最大"><NumField value={widget.max ?? 100} onChange={(n) => upd({ max: n })} /></Row>
+            <Row label="当前"><NumField value={widget.value ?? 0} onChange={(n) => upd({ value: n })} /></Row>
+          </div>
+          {widget.type === 'slider' && <Row label="步长"><NumField value={widget.step ?? 1} min={1} onChange={(n) => upd({ step: n })} /></Row>}
+          <Row label="强调颜色"><ColorField value={widget.color} onChange={(v) => upd({ color: v })} /></Row>
+          <Row label="轨道颜色"><ColorField value={widget.trackColor ?? '#22344d'} onChange={(v) => upd({ trackColor: v })} /></Row>
+          {widget.type === 'slider' && <Row label="手柄颜色"><ColorField value={widget.knobColor ?? '#f8fafc'} onChange={(v) => upd({ knobColor: v })} /></Row>}
+          {widget.type === 'arc' && (
+            <>
+              <Row label="弧线粗细"><NumField value={widget.thickness ?? 12} min={2} max={40} onChange={(n) => upd({ thickness: n })} /></Row>
+              <label className="check-row"><input type="checkbox" checked={!!widget.showValue} onChange={(e) => upd({ showValue: e.target.checked })} /> 在中心显示数值</label>
+            </>
+          )}
+        </Section>
+      )}
+
+      {widget.type === 'led' && (
+        <Section title="指示灯属性">
+          <label className="check-row"><input type="checkbox" checked={widget.on !== false} onChange={(e) => upd({ on: e.target.checked })} /> 默认点亮</label>
+          <Row label="点亮颜色"><ColorField value={widget.color} onChange={(v) => upd({ color: v })} /></Row>
+          <Row label="熄灭颜色"><ColorField value={widget.offColor ?? '#475569'} onChange={(v) => upd({ offColor: v })} /></Row>
+          <label className="check-row"><input type="checkbox" checked={!!widget.pulse} onChange={(e) => upd({ pulse: e.target.checked })} /> 呼吸脉冲动画（模拟器）</label>
+          <div className="hint">脉冲为模拟器 CSS 动画；LVGL 8.3 导出为静态亮灭（绑定变量时随状态变色并发光）。</div>
+        </Section>
+      )}
+
+      {widget.type === 'dropdown' && (
+        <Section title="下拉选项">
+          <div>
+            <label className="hint" style={{ display: 'block', marginBottom: 4 }}>每行一个选项</label>
+            <textarea className="textarea" rows={4} value={(widget.options ?? []).join('\n')} onChange={(e) => {
+              const options = e.target.value.split('\n');
+              upd({ options, selectedIndex: Math.min(widget.selectedIndex ?? 0, Math.max(0, options.length - 1)) });
+            }} />
+          </div>
+          <Row label="默认选中"><NumField value={widget.selectedIndex ?? 0} min={0} max={Math.max(0, (widget.options?.length ?? 1) - 1)} onChange={(n) => upd({ selectedIndex: n })} /></Row>
+        </Section>
+      )}
+
+      {widget.type === 'checkbox' && (
+        <Section title="复选框属性">
+          <label className="check-row"><input type="checkbox" checked={!!widget.checked} onChange={(e) => upd({ checked: e.target.checked })} /> 默认勾选</label>
+          <Row label="选中颜色"><ColorField value={widget.color} onChange={(v) => upd({ color: v })} /></Row>
+        </Section>
+      )}
+
+      {widget.type === 'chart' && (
+        <Section title="图表属性">
+          <Row label="初始数据"><PointsEditor points={widget.chartPoints ?? []} onChange={(p) => upd({ chartPoints: p })} /></Row>
+          <div className="grid-2">
+            <Row label="Y 最小值"><NumField value={widget.chartMin ?? 0} onChange={(n) => upd({ chartMin: n })} /></Row>
+            <Row label="Y 最大值"><NumField value={widget.chartMax ?? 100} onChange={(n) => upd({ chartMax: n })} /></Row>
+          </div>
+          <Row label="曲线颜色"><ColorField value={widget.color} onChange={(v) => upd({ color: v })} /></Row>
+          <Row label="网格颜色"><ColorField value={widget.gridColor ?? '#24364d'} onChange={(v) => upd({ gridColor: v })} /></Row>
+          <label className="check-row"><input type="checkbox" checked={!!widget.showPoints} onChange={(e) => upd({ showPoints: e.target.checked })} /> 显示数据点</label>
+          <div className="hint">导出为 LVGL <code>lv_chart</code> 折线图；绑定变量后每次变量变化自动追加数据点（窗口长度为初始数据点数）。</div>
+        </Section>
+      )}
+
+      {widget.type === 'textarea' && (
+        <Section title="输入框属性">
+          <Row label="占位提示"><input className="input" value={widget.placeholder ?? ''} onChange={(e) => upd({ placeholder: e.target.value })} /></Row>
+          <Row label="最大长度"><NumField value={widget.maxLength ?? 32} min={1} max={200} onChange={(n) => upd({ maxLength: n })} /></Row>
+        </Section>
+      )}
+
+      {widget.type === 'keypad' && (
+        <Section title="数字键盘属性">
+          <Row label="目标输入框">
+            <select className="select" value={widget.targetId ?? ''} onChange={(e) => upd({ targetId: e.target.value })}>
+              <option value="">— 选择输入框 —</option>
+              {(panels?.widgets ?? []).filter((w) => w.type === 'textarea').map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+            </select>
+          </Row>
+          <Row label="强调颜色"><ColorField value={widget.color} onChange={(v) => upd({ color: v })} /></Row>
+          <Row label="按键颜色"><ColorField value={widget.keyColor ?? '#22344d'} onChange={(v) => upd({ keyColor: v })} /></Row>
+          <div className="hint">布局为 3 列 × 4 行：7 8 9 / 4 5 6 / 1 2 3 / . 0 退格。点击按键会写入目标输入框并触发其「数值改变」事件与双向绑定。</div>
+        </Section>
+      )}
+
+      <Section title="数据绑定">
+        <BindingEditor widget={widget} />
+      </Section>
+
+      <Section title="触摸事件">
+        <EventsEditor widget={widget} />
+      </Section>
+
+      <Section title="LVGL 导出属性" defaultOpen={false}>
+        <div className="hint" style={{ lineHeight: 1.8 }}>
+          导出目标：<b>LVGL 8.3</b> / C 语言 / RGB565。<br />
+          控件对象：<code>lv_{widget.type === 'value' || widget.type === 'label' ? 'label' : widget.type === 'led' || widget.type === 'panel' ? 'obj' : widget.type === 'textarea' ? 'textarea' : widget.type}_create()</code><br />
+          字体：{widget.fontFamily === 'default' ? 'LV_FONT_DEFAULT（内置 Montserrat，不含中文）' : `&ui_font_${widget.fontFamily.replace(/[^A-Za-z0-9_]/g, '_')}_${Math.round(widget.fontSize)}（按实际字符裁剪）`}<br />
+          绑定：{widget.binding ? (project.variables.find((v) => v.id === widget.binding?.variableId)?.name ? `ui_var_${project.variables.find((v) => v.id === widget.binding?.variableId)?.name}` : '—') : '无'}<br />
+          事件：{widget.events.reduce((n, e) => n + e.actions.length, 0)} 个动作
+        </div>
+      </Section>
+    </>
+  );
+}
+
+const ALIGN_ITEMS: { kind: AlignKind; label: string }[] = [
+  { kind: 'left', label: '左对齐' }, { kind: 'hcenter', label: '水平居中' }, { kind: 'right', label: '右对齐' },
+  { kind: 'top', label: '顶对齐' }, { kind: 'vcenter', label: '垂直居中' }, { kind: 'bottom', label: '底对齐' },
+];
+
+function MultiInspector({ ids }: { ids: string[] }) {
+  const project = useEditor((s) => s.project);
+  const activePageId = useEditor((s) => s.activePageId);
+  const alignSelected = useEditor((s) => s.alignSelected);
+  const distributeSelected = useEditor((s) => s.distributeSelected);
+  const sizeSelected = useEditor((s) => s.sizeSelected);
+  const duplicateSelected = useEditor((s) => s.duplicateSelected);
+  const deleteSelected = useEditor((s) => s.deleteSelected);
+  const page = project.pages.find((p) => p.id === activePageId);
+  const items = (page?.widgets ?? []).filter((w) => ids.includes(w.id));
+  return (
+    <>
+      <div className="prop-header">
+        <div className="type-icon"><Move size={15} /></div>
+        <div style={{ flex: 1, fontWeight: 600 }}>已选择 {ids.length} 个控件</div>
+        <button className="mini-btn" title="创建副本 (Ctrl+D)" onClick={() => duplicateSelected()}><Copy size={14} /></button>
+        <button className="mini-btn danger" title="删除 (Delete)" onClick={() => deleteSelected()}><Trash2 size={14} /></button>
+      </div>
+      <Section title="对齐与分布">
+        <div className="grid-2">
+          {ALIGN_ITEMS.map((a) => <button key={a.kind} className="btn sm" onClick={() => alignSelected(a.kind)}>{a.label}</button>)}
+        </div>
+        <div className="grid-2">
+          <button className="btn sm" onClick={() => distributeSelected('h')} disabled={ids.length < 3}>水平均匀分布</button>
+          <button className="btn sm" onClick={() => distributeSelected('v')} disabled={ids.length < 3}>垂直均匀分布</button>
+          <button className="btn sm" onClick={() => sizeSelected('w')}>统一宽度</button>
+          <button className="btn sm" onClick={() => sizeSelected('h')}>统一高度</button>
+        </div>
+        <div className="hint">左/右/水平居中相对于选区包围盒；顶/底/垂直居中相对于选区；批量尺寸以最大值为准。</div>
+      </Section>
+      <Section title="选中控件">
+        <div style={{ maxHeight: 220, overflowY: 'auto' }}>
+          {items.map((w) => (
+            <div key={w.id} className="field-inline" style={{ height: 28, fontSize: 12 }}>
+              <span style={{ color: 'var(--accent-2)', display: 'grid', placeItems: 'center' }}><WidgetTypeIcon type={w.type} size={13} /></span>
+              <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{w.name}</span>
+              <span style={{ color: 'var(--muted)', fontSize: 11 }}>{w.x},{w.y} · {w.w}×{w.h}</span>
+            </div>
+          ))}
+        </div>
+      </Section>
+      <Section title="提示" defaultOpen>
+        <div className="hint">多选状态下仅支持对齐、分布、统一尺寸、复制与删除。要编辑单个控件属性，请点击其中任意一个取消多选。</div>
+      </Section>
+    </>
+  );
+}
+
+export default function RightPanel() {
+  const project = useEditor((s) => s.project);
+  const activePageId = useEditor((s) => s.activePageId);
+  const selectedIds = useEditor((s) => s.selectedIds);
+  const openModal = useEditor((s) => s.openModal);
+  const page = project.pages.find((p) => p.id === activePageId) ?? project.pages[0];
+  const selected = page.widgets.filter((w) => selectedIds.includes(w.id));
+  const { width: W, height: H } = screenDims(project.screen);
+  const eventCount = project.pages.reduce((n, p) => n + p.widgets.reduce((m, w) => m + w.events.reduce((k, e) => k + e.actions.length, 0), 0), 0);
+
+  return (
+    <div className="right-panel" style={{ width: '100%' }}>
+      <div className="panel-head">
+        <div className="panel-title"><SlidersHorizontal size={14} /> 属性面板</div>
+      </div>
+      <div className="right-body" data-testid="right-panel">
+        {selected.length === 0 && (
+          <>
+            <div className="inspector-empty">
+              <div className="big-icon"><MousePointerClick size={22} /></div>
+              <div style={{ color: 'var(--text-2)', fontWeight: 600, fontSize: 13, marginBottom: 4 }}>未选中控件</div>
+              在画布中点击控件，或从左侧图层列表选择。<br />Shift / Ctrl 点击可多选，拖动空白区域可框选。
+            </div>
+            <Section title="当前工程" defaultOpen>
+              <div className="hint" style={{ lineHeight: 1.9 }}>
+                工程名称：<b>{project.name}</b><br />
+                屏幕：<b>{W} × {H}</b> · {project.screen.orientation === 'landscape' ? '横屏' : '竖屏'} · RGB565<br />
+                页面：{project.pages.length} 个 · 控件：{project.pages.reduce((n, p) => n + p.widgets.length, 0)} 个<br />
+                变量：{project.variables.length} 个 · 事件动作：{eventCount} 个<br />
+                素材：{project.assets.length} 个（图片 {project.assets.filter((a) => a.kind === 'image').length} / 字体 {project.assets.filter((a) => a.kind === 'font').length}）
+              </div>
+              <div className="grid-2">
+                <button className="btn sm" onClick={() => openModal('screen')}>屏幕配置</button>
+                <button className="btn sm" onClick={() => openModal('newproject')}>切换示例 / 新建</button>
+              </div>
+            </Section>
+            <Section title="快速开始" defaultOpen>
+              <div className="hint" style={{ lineHeight: 1.85 }}>
+                1. 从左侧控件库点击或拖拽控件到画布。<br />
+                2. 选中控件后在右侧修改属性、绑定变量、添加触摸事件。<br />
+                3. 在左侧「页面」管理多页面，在「变量」中配置传感器模拟数据。<br />
+                4. 点击顶部「运行预览」实时调试验证交互。<br />
+                5. 点击「导出代码」生成可编译的 LVGL 8.3 C 工程 ZIP。
+              </div>
+            </Section>
+          </>
+        )}
+        {selected.length === 1 && <SingleInspector widget={selected[0]} />}
+        {selected.length > 1 && <MultiInspector ids={selectedIds} />}
+      </div>
+    </div>
+  );
+}
