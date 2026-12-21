@@ -6,7 +6,7 @@
 - `v1.0.0`：附注标签（annotated tag），指向首个稳定版；标签一旦推送不应移动或删除。
 - `develop`：日常开发集成分支。优化与新功能先进入 `develop`，稳定后再合并到 `main` 并打新标签（`v1.1.0`、`v2.0.0` 等）。
 
-> **当前状态（2026-12-21，v1.1.0 已发布；1.2.0 开发完成待验收）**：`main` 与已发布的 `v1.1.0` 标签仍指向 1.1.0 合并提交 `a5c5ef0`（`v1.0.0`（`feeb349`）保持不变）。**1.2.0 的全部改动只提交在 `develop` 分支**（矢量图形/扩展中心、串口调试、3D 姿态与陀螺仪模拟、嘉立创风格 UI、三角剖分与像素级 LVGL 夹具等），**尚未合并到 `main`、未打 `v1.2.0` 标签、未上传 1.2.0 Release**。验收通过后按第 2 节流程发布 1.2.0；`1.2.0` 安装包与便携版已生成在本地 `release\`（不进入 Git），发布时作为 GitHub Release 附件上传。
+> **当前状态（2026-12-21，v1.2.0 已发布）**：`main` 与 `develop` 均指向 1.2.0 合并提交 `59679a0`，标签 `v1.2.0` 指向同一提交；GitHub Release `v1.2.0`（Latest）已上传 `TouchUI Studio-Setup-1.2.0.exe`（82,528,180 B，SHA-256 `3165cc17…8f1c10`）与 `TouchUI Studio-Portable-1.2.0.exe`（82,300,090 B，SHA-256 `738775a7…a954e`），发布说明存 `exports\release-notes-v1.2.0.md`（被 `.gitignore` 忽略）。`v1.1.0`（`a5c5ef0`）与 `v1.0.0`（`feeb349`）保持不变。后续 1.3 / 2.0 开发请重新从 `develop` 拉功能分支；发布流程见第 2 节。
 
 ## 1. 日常开发（新功能 / 优化）
 
@@ -39,7 +39,7 @@ git push origin v1.2.0
 ```
 
 - `v1.0.0`、`v1.1.0` 标签保持在原提交不动。
-- 1.2.0 发布后到 GitHub Releases 新建 `v1.2.0`，上传 `release\TouchUI Studio-Setup-1.2.0.exe` 与 `release\TouchUI Studio-Portable-1.2.0.exe`（可选附 `exports\v12-export.zip` 作为验证工程示例；发布说明可参考 `exports\release-notes-v1.2.0.md`，该文件在 `.gitignore` 的 `exports/` 下，不进入仓库）。
+- 1.2.0 已在 GitHub 创建 Release `v1.2.0`（Latest），附件为 `TouchUI Studio-Setup-1.2.0.exe` 与 `TouchUI Studio-Portable-1.2.0.exe`（gh 上传后文件名空格替换为点，如 `TouchUI.Studio-Setup-1.2.0.exe`）；发布说明见 `exports\release-notes-v1.2.0.md`（该目录在 `.gitignore` 中，不进入仓库）。后续版本沿用相同流程，把标签、说明与安装包替换为新版本即可。
 - 1.2.0 的验证口径：`npm run typecheck`、`npm run test`（8 文件 113 项）、`npm run verify:e2e`（172 项）、`npm run verify:lvgl`（示例 93 + 1.1 夹具 116 + 1.2 图形夹具 75 + 3 模板语法检查，共 6 步）、`npm run verify:arm`、`npm run verify:electron`（13 项，需先 `npm run electron:build` 生成 1.2.0 产物）。`docs/测试报告.md` 第 13 节有本轮实测数据。
 - 安装包（`release/*.exe`）不进入 Git 历史（已在 `.gitignore` 中排除），需要分发时上传到 **GitHub Releases** 作为附件。
 - 如果只想给第一版打补丁（不引入 develop 上的新功能）：`git switch -c hotfix/v1.0.1 v1.0.0` → 修复 → 运行验证 → `git switch main` 合并并打 `v1.0.1` 标签。

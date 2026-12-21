@@ -4,7 +4,7 @@
 
 > 所有文件（工程、依赖、导出、用户数据、安装包）均位于 `D:\TouchUI Studio`。
 > 导出目标固定为 **LVGL 8.3.x（实测 8.3.11）**，不兼容 LVGL 9 API。
-> 1.1 与 1.2 的开发在 `develop` 分支完成并推送；`main` / `v1.0.0` / `v1.1.0` 保留已发布版本（1.2 待验收后合并发布）。
+> **1.2.0 已发布**：`main` 与 `develop` 均指向 `59679a0`，标签 `v1.2.0` 指向同一提交，GitHub Release 已上传 `TouchUI Studio-Setup-1.2.0.exe` 与 `TouchUI Studio-Portable-1.2.0.exe`；`v1.0.0`、`v1.1.0` 保留已发布版本且不再改动。
 
 ![编辑器主界面](screenshots/e2e-01-editor.png)
 
