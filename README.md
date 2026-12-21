@@ -129,6 +129,7 @@ D:\TouchUI Studio
 - [docs/移植教程_STM32_Keil_CubeIDE.md](docs/移植教程_STM32_Keil_CubeIDE.md)
 - [docs/测试报告.md](docs/测试报告.md)
 - [docs/已知问题与路线图.md](docs/已知问题与路线图.md)
+- [docs/版本管理与Git工作流.md](docs/版本管理与Git工作流.md)
 
 ## 7. 许可与第三方组件
 
