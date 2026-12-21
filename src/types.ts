@@ -13,10 +13,32 @@ export type WidgetType =
   | 'panel'
   | 'chart'
   | 'textarea'
-  | 'keypad';
+  | 'keypad'
+  | 'table'
+  | 'calendar'
+  | 'qrcode'
+  | 'roller'
+  | 'list';
 
 export type VariableType = 'int' | 'float' | 'bool' | 'string';
-export type SimMode = 'manual' | 'sine' | 'ramp' | 'random';
+export type SimMode = 'manual' | 'sine' | 'ramp' | 'random' | 'csv' | 'expr';
+
+/** 变量与工业通信寄存器（Modbus 等）的映射 */
+export interface CommBinding {
+  connectionId: string;
+  register: 'holding' | 'input' | 'coil' | 'discrete';
+  address: number;
+  /** 缩放系数：寄存器原始值 * scale + offset = 变量值（默认 1 / 0） */
+  scale?: number;
+  offset?: number;
+}
+
+/** CSV 数据回放配置 */
+export interface CsvReplay {
+  intervalMs: number;
+  loop: boolean;
+  values: number[];
+}
 
 export interface UiVariable {
   id: string;
@@ -31,6 +53,92 @@ export interface UiVariable {
   simMin: number;
   simMax: number;
   simPeriod: number;
+  /** 表达式脚本（simMode = expr），变量 t 表示仿真秒数，支持 sin/cos/abs/min/max/floor/ceil/round/sqrt/pow */
+  script?: string;
+  /** CSV 回放数据（simMode = csv） */
+  csv?: CsvReplay;
+  /** 通信寄存器映射 */
+  comm?: CommBinding | null;
+}
+
+/** 容器自动布局配置（LVGL Flex / Grid） */
+export interface LayoutConfig {
+  type: 'none' | 'flex' | 'grid';
+  direction: 'row' | 'column';
+  gap: number;
+  padding: number;
+  columns: number;
+  justify: 'start' | 'center' | 'end' | 'spaceBetween';
+  align: 'start' | 'center' | 'end';
+}
+
+/** 设计令牌主题：tokens 为 名称 -> #RRGGBB */
+export interface ThemeDef {
+  id: string;
+  name: string;
+  tokens: Record<string, string>;
+}
+
+export type CommProtocol = 'modbus_rtu' | 'modbus_tcp' | 'uart' | 'can';
+
+export interface CommConnection {
+  id: string;
+  name: string;
+  protocol: CommProtocol;
+  slaveId?: number;
+  baudRate?: number;
+  dataBits?: 7 | 8;
+  parity?: 'none' | 'even' | 'odd';
+  stopBits?: 1 | 2;
+  host?: string;
+  port?: number;
+  canBitrate?: number;
+}
+
+export interface CommConfig {
+  connections: CommConnection[];
+}
+
+export type FlowNodeType = 'trigger' | 'timer' | 'condition' | 'set_var' | 'set_text' | 'goto_page' | 'call_c' | 'log' | 'delay';
+
+export interface FlowNodeConfig {
+  widgetId?: string;
+  trigger?: EventTrigger;
+  periodMs?: number;
+  variableId?: string;
+  op?: '=' | '+=' | '-=' | '*=' | '/=' | '==' | '!=' | '>' | '>=' | '<' | '<=';
+  value?: string;
+  targetWidgetId?: string;
+  text?: string;
+  pageId?: string;
+  functionName?: string;
+  delayMs?: number;
+  message?: string;
+}
+
+export interface FlowNode {
+  id: string;
+  type: FlowNodeType;
+  name: string;
+  x: number;
+  y: number;
+  config: FlowNodeConfig;
+}
+
+export interface FlowEdge {
+  id: string;
+  from: string;
+  port: 'out' | 'true' | 'false';
+  to: string;
+}
+
+/** 逻辑流程（类 Node-RED 的节点画布）：由触发/定时器启动，节点间用连线传递执行 */
+export interface Flow {
+  id: string;
+  name: string;
+  enabled: boolean;
+  nodes: FlowNode[];
+  edges: FlowEdge[];
 }
 
 export type AssetKind = 'image' | 'font';
@@ -127,6 +235,16 @@ export interface Widget {
   targetId?: string;
   binding?: Binding | null;
   events: WidgetEvent[];
+  /** 所属自动布局容器（Panel）的 id；为 null/未设置时作为屏幕直接子控件 */
+  parentId?: string | null;
+  /** 仅 Panel 使用：Flex / Grid 自动布局；type 为 none 或缺省表示绝对定位 */
+  layout?: LayoutConfig;
+  /** 表格：行数 / 列数 / 单元格文本（行优先） */
+  rows?: number;
+  cols?: number;
+  tableData?: string[][];
+  /** 日历：选中日期 YYYY-MM-DD */
+  selectedDate?: string;
 }
 
 export interface Page {
@@ -163,6 +281,13 @@ export interface Project {
   assets: Asset[];
   userCode: UserCode;
   startPageId: string;
+  /** 设计令牌与主题（widget 颜色字段可用 "@token" 引用） */
+  themes: ThemeDef[];
+  activeThemeId: string;
+  /** 逻辑流程（节点画布） */
+  flows: Flow[];
+  /** 通信连接配置（Modbus RTU/TCP / UART / CAN 抽象） */
+  comm: CommConfig;
 }
 
 export interface Guide {
@@ -214,6 +339,7 @@ export interface RuntimeWidgetState {
   on?: boolean;
   value?: number;
   selectedIndex?: number;
+  selectedDate?: string;
 }
 
 export interface SimLog {

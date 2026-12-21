@@ -3,12 +3,12 @@ import type { GenContext, VarGen, WidgetGen } from './context';
 import { cBool, cFloat, cInt, cString, cString as cstr, hexToLvColor, percentToOpa } from './util';
 
 export function bindingSupported(w: Widget): boolean {
-  return ['label', 'button', 'value', 'slider', 'bar', 'arc', 'switch', 'checkbox', 'led', 'dropdown', 'textarea', 'chart'].includes(w.type);
+  return ['label', 'button', 'value', 'slider', 'bar', 'arc', 'switch', 'checkbox', 'led', 'dropdown', 'roller', 'textarea', 'chart'].includes(w.type);
 }
 
 export function bindingAttachSupported(w: Widget, vg: VarGen | undefined): boolean {
   if (!w.binding || w.binding.mode !== 'twoWay' || !vg) return false;
-  if (w.type === 'slider' || w.type === 'bar' || w.type === 'arc' || w.type === 'switch' || w.type === 'checkbox' || w.type === 'dropdown') return true;
+  if (w.type === 'slider' || w.type === 'bar' || w.type === 'arc' || w.type === 'switch' || w.type === 'checkbox' || w.type === 'dropdown' || w.type === 'roller') return true;
   if (w.type === 'textarea') return vg.variable.type === 'string';
   return false;
 }
@@ -89,6 +89,11 @@ function pushLines(wg: WidgetGen, vg: VarGen, indent = '    '): string[] {
       const raw = t === 'float' ? `(int32_t)(${v})` : t === 'bool' ? `(${v} ? 1 : 0)` : t === 'int' ? v : '0';
       return [`{ int32_t idx = (int32_t)(${raw}); if(idx < 0) idx = 0; if(idx > ${maxIdx}) idx = ${maxIdx}; lv_dropdown_set_selected(${o}, (uint16_t)idx); }`];
     }
+    case 'roller': {
+      const maxIdx = Math.max(0, (w.options?.length ?? 1) - 1);
+      const raw = t === 'float' ? `(int32_t)(${v})` : t === 'bool' ? `(${v} ? 1 : 0)` : t === 'int' ? v : '0';
+      return [`{ int32_t idx = (int32_t)(${raw}); if(idx < 0) idx = 0; if(idx > ${maxIdx}) idx = ${maxIdx}; lv_roller_set_selected(${o}, (uint16_t)idx, LV_ANIM_OFF); }`];
+    }
     case 'textarea': {
       if (t === 'string') return [`if(strcmp(lv_textarea_get_text(${o}), ${v}) != 0) { lv_textarea_set_text(${o}, ${v}); }`];
       const spec = valueFormatSpec(vg, w.decimals ?? 0, undefined);
@@ -125,6 +130,8 @@ function readWidgetExpr(wg: WidgetGen, vg: VarGen): string {
       return `(lv_obj_has_state(obj, LV_STATE_CHECKED) ? 1 : 0)`;
     case 'dropdown':
       return t === 'float' ? `(float)lv_dropdown_get_selected(obj)` : `(int32_t)lv_dropdown_get_selected(obj)`;
+    case 'roller':
+      return t === 'float' ? `(float)lv_roller_get_selected(obj)` : `(int32_t)lv_roller_get_selected(obj)`;
     case 'textarea':
       return `lv_textarea_get_text(obj)`;
     default:
@@ -157,6 +164,8 @@ function callbackCondition(wg: WidgetGen, vg: VarGen): string {
       return `((lv_obj_has_state(obj, LV_STATE_CHECKED) ? 1 : 0) != ${truthyExpr(vg)})`;
     case 'dropdown':
       return `((int32_t)lv_dropdown_get_selected(obj) != (int32_t)(${v}))`;
+    case 'roller':
+      return `((int32_t)lv_roller_get_selected(obj) != (int32_t)(${v}))`;
     case 'textarea':
       return `(strcmp(lv_textarea_get_text(obj), ${v}) != 0)`;
     default:

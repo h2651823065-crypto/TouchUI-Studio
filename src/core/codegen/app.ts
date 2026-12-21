@@ -2,12 +2,44 @@ import type { GenContext } from './context';
 import { bindingAttachSupported, bindingSupported } from './variables';
 import { collectCalledFunctions, generateEventsC, generateEventsH } from './events';
 import { generatePages } from './pages';
+import { generateFlowsC, generateFlowsH } from './flows';
+import { generateCommC, generateCommH, hasComm } from './comm';
+import { generateReplayC, generateReplayH, hasReplay } from './replay';
 import { generateVariablesC, generateVariablesH } from './variables';
 import type { ExportFile, ExportStats, ExportWarning } from '../../types';
 import type { GeneratedImage } from './images';
 import type { GeneratedFont } from './fonts';
 import { defaultFontWarnings } from './context';
 import { formatBytes } from './util';
+import { getActiveTheme, resolveColorWithTokens, TOKEN_DEFS } from '../theme';
+
+export function hasFlows(ctx: GenContext): boolean {
+  return ctx.flows.some((f) => f.flow.enabled);
+}
+
+/** 设计令牌宏（供用户代码引用当前主题颜色；页面代码中令牌已解析为十六进制） */
+export function generateThemeH(ctx: GenContext): string {
+  const theme = getActiveTheme(ctx.project);
+  const macros = TOKEN_DEFS.map((def) => {
+    const hex = resolveColorWithTokens(theme.tokens, `@${def.key}`).replace('#', '').toUpperCase();
+    return `#define UI_COLOR_${def.key.toUpperCase()} 0x${hex} /* ${def.label}：${def.desc} */`;
+  }).join('\n');
+  return `/**
+ * @file ui_theme.h
+ * @brief 设计令牌主题「${theme.name}」对应的颜色宏（由 TouchUI Studio 自动生成）
+ *        控件的 "@token" 颜色引用已在生成页面代码时解析为静态十六进制，
+ *        本文件供 ui_user.c 等用户代码引用同一套主题色。
+ */
+#ifndef UI_THEME_H
+#define UI_THEME_H
+
+#define UI_THEME_NAME "${theme.name}"
+
+${macros}
+
+#endif /* UI_THEME_H */
+`;
+}
 
 function usedAttachNames(ctx: GenContext): string[] {
   const names: string[] = [];
@@ -48,7 +80,8 @@ export function generateUiH(ctx: GenContext): string {
 
 #include "ui_variables.h"
 #include "ui_events.h"
-
+#include "ui_theme.h"
+${hasFlows(ctx) ? '#include "ui_flows.h"\n' : ''}${hasReplay(ctx) ? '#include "ui_replay.h"\n' : ''}${hasComm(ctx) ? '#include "ui_comm.h"\n' : ''}
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -176,7 +209,7 @@ void ui_init(void)
     ui_variables_init();
     ui_user_init();
     ui_events_init();
-    s_started = false;
+${hasReplay(ctx) ? '    ui_replay_init(); /* 表达式 / CSV 回放定时器 */\n' : ''}${hasFlows(ctx) ? '    ui_flows_init();  /* 逻辑流程定时器节点 */\n' : ''}${hasComm(ctx) ? '    ui_comm_init();   /* 通信映射层（不包含硬件收发） */\n' : ''}    s_started = false;
     s_history_len = 0;
     ui_nav_to_page(${startPg.enumName});
 }
@@ -461,6 +494,13 @@ export function generateLvConfExample(ctx: GenContext): string {
 #define LV_USE_CHART 1
 #define LV_USE_TEXTAREA 1
 #define LV_USE_KEYBOARD 1
+#define LV_USE_TABLE 1             /* 表格控件 table */
+#define LV_USE_CALENDAR 1          /* 日历控件 calendar */
+#define LV_USE_CALENDAR_HEADER_ARROW 1
+#define LV_USE_CALENDAR_HEADER_DROPDOWN 1
+#define LV_USE_QRCODE 1            /* 二维码控件 qrcode（依赖 LVGL 内置 qrcode 库） */
+#define LV_USE_ROLLER 1            /* 滚轮选择控件 roller */
+#define LV_USE_LIST 1              /* 列表控件 list */
 
 #define LV_USE_THEME_DEFAULT 1
 #define LV_THEME_DEFAULT_DARK 1
@@ -487,7 +527,7 @@ export function generateReadme(ctx: GenContext, stats: ExportStats, warnings: Ex
 
   return `# ${ctx.project.name} — TouchUI Studio 导出工程
 
-> 生成器：TouchUI Studio 1.0 · 目标 GUI 库：**LVGL 8.3.x** · 目标屏幕：**${ctx.width} × ${ctx.height}，RGB565**
+> 生成器：TouchUI Studio 1.1 · 目标 GUI 库：**LVGL 8.3.x** · 目标屏幕：**${ctx.width} × ${ctx.height}，RGB565**
 > 本工程由设计器根据工程 JSON 自动生成，核心自动生成文件请勿手动编辑（重新导出会覆盖）；用户逻辑请写在 \`ui_user.c\` / \`ui_user.h\` 中。
 
 ## 1. 目录结构
@@ -495,9 +535,10 @@ export function generateReadme(ctx: GenContext, stats: ExportStats, warnings: Ex
 \`\`\`
 TouchUI/
 ├── ui.c / ui.h                  UI 初始化入口 ui_init()、页面缓存与导航
+├── ui_theme.h                   当前设计令牌主题对应的颜色宏（用户代码可引用）
 ├── ui_events.c / ui_events.h    事件回调分发、动作执行、数字键盘输入
 ├── ui_variables.c / .h          全局变量、setter、双向绑定与同步
-├── ui_user.c / ui_user.h        用户硬件逻辑扩展（导出时保留工程中保存的用户代码）
+${hasFlows(ctx) ? '├── ui_flows.c / ui_flows.h      逻辑流程（节点画布）生成的节点函数与定时器\n' : ''}${hasReplay(ctx) ? '├── ui_replay.c / ui_replay.h    表达式脚本（expr）与 CSV 序列（csv）回放定时器\n' : ''}${hasComm(ctx) ? '├── ui_comm.c / ui_comm.h        通信映射表与 Modbus RTU/TCP 帧编解码（不含硬件驱动）\n' : ''}├── ui_user.c / ui_user.h        用户硬件逻辑扩展（导出时保留工程中保存的用户代码）
 ├── ui_user_weak.c               事件调用但用户未实现函数的弱符号空桩（按需生成）
 ├── screens/                     每个页面独立的 C 文件
 ${ctx.fonts.map((f) => `├── fonts/${f.symbol}.c`).join('\n')}${ctx.fonts.length ? '\n' : ''}${ctx.project.assets.filter((a) => a.kind === 'image').map((a) => `├── images/${ctx.imageSymbols.get(a.id)}.c`).join('\n')}${ctx.project.assets.some((a) => a.kind === 'image') ? '\n' : ''}├── port/                        显示/触摸移植适配接口与模板
@@ -534,16 +575,22 @@ ${varsList}
 - **STM32CubeIDE**：把本文件夹链接/复制到工程 \`Core/Src/ui\` 或作为 source folder；确保包含路径；工程编码 UTF-8；检查 \`lv_conf.h\` 位于 include path。
 - 三者的本质相同：编译 LVGL 8.3 源码 + 本目录 C 文件 + 你的显示/触摸适配实现，并在合适时机调用 \`ui_init()\`。具体 MCU 启动文件、链接脚本和 LCD 初始化请使用你的板卡 BSP。
 
-## 6. 用户代码保护（重新导出不覆盖）
+## 6. 设计令牌、自动布局与扩展能力（1.1 新增）
 
-自动生成文件：\`ui.c/h\`、\`ui_events.c/h\`、\`ui_variables.c/h\`、\`screens/*\`、\`images/*\`、\`fonts/*\`、\`ui_user_weak.c\`、\`port/*\`。
+- **设计令牌主题**：当前主题「${ctx.project.themes?.find((t) => t.id === ctx.project.activeThemeId)?.name ?? '默认'}」的令牌已解析为静态色值写入生成的控件样式；\`ui_theme.h\` 提供 \`UI_COLOR_PRIMARY\` 等宏，供 \`ui_user.c\` 复用。导出文件不包含多主题切换运行时代码，切换主题后需重新导出。
+- **容器自动布局**：启用了 Flex 的 Panel 生成 \`lv_obj_set_flex_flow\` / \`lv_obj_set_flex_align\`；启用 Grid 的 Panel 生成 \`lv_obj_set_grid_dsc_array\` 与 \`lv_obj_set_grid_cell\`（按列数均分 \`LV_GRID_FR(1)\`）。子控件尺寸仍取属性面板中的宽高，不使用 \`LV_SIZE_CONTENT\`。
+- **新控件**：table 使用 \`lv_table\`、calendar 使用 \`lv_calendar\` + \`lv_calendar_header_arrow_create\`、qrcode 使用 \`lv_qrcode\`（二维码边长取控件宽高较小值，范围 21~320 px）、roller 使用 \`lv_roller\`、list 使用 \`lv_list\`。需在 \`lv_conf.h\` 中启用对应 \`LV_USE_*\`（见 \`port/lv_conf.example.h\`）。
+${hasFlows(ctx) ? '- **逻辑流程**：\`ui_flows.c\` 中每个节点对应一个 C 函数，连线决定后继调用；执行深度上限 64 防止循环连线；定时器节点使用 \`lv_timer\`，延时节点使用一次性 \`lv_timer\`（\`repeat_count = 1\`）。\n' : ''}${hasReplay(ctx) ? '- **变量回放**：表达式脚本变量由 \`ui_replay.c\` 中 10 ms 定时器推进的 \`ui_replay_t\`（秒）计算；CSV 变量按 \`intervalMs\` 回放采样点。表达式仅支持白名单函数（sin/cos/tan/abs/floor/ceil/round/sqrt/min/max/pow）与变量 \`t\`、\`pi\`，导出时已校验。\n' : ''}${hasComm(ctx) ? '- **通信映射**：\`ui_comm.c\` 输出变量寄存器对照表、Modbus RTU/TCP 请求帧构造、CRC16、响应解析与缩放应用；**不包含串口/网口/CAN 驱动与实际收发**，UART/CAN 协议帧需用户自行实现。\n' : ''}
+## 7. 用户代码保护（重新导出不覆盖）
+
+自动生成文件：\`ui.c/h\`、\`ui_theme.h\`、\`ui_events.c/h\`、\`ui_variables.c/h\`、\`ui_flows.c/h\`（按需）、\`ui_replay.c/h\`（按需）、\`ui_comm.c/h\`（按需）、\`screens/*\`、\`images/*\`、\`fonts/*\`、\`ui_user_weak.c\`、\`port/*\`。
 用户文件：**\`ui_user.c\` 与 \`ui_user.h\`**。TouchUI Studio 把这两个文件的内容保存在工程 JSON 中并原样导出；重新导出前请把你在外部 IDE 修改过的 \`ui_user.c/h\` 通过界面的「用户代码」面板导入/保存，生成器会做差异提示后再写入 ZIP，不会用模板覆盖工程中已有的用户代码。
 
-本工程事件中引用的用户 C 函数（统一 \`void func(void)\` 签名）：
+本工程事件与流程中引用的用户 C 函数（统一 \`void func(void)\` 签名）：
 
 ${funcBlock}
 
-## 7. 资源、Flash 与 RAM 估算
+## 8. 资源、Flash 与 RAM 估算
 
 | 项目 | 数值 | 说明 |
 |---|---:|---|
@@ -556,18 +603,19 @@ ${funcBlock}
 
 估算依据：图片按像素字节精确计算；字体按生成的位图字节 + 字形描述 12 B/字 + cmap 2 B/字符 + 缓存 72 B 计算；每个 LVGL 控件对象及其样式/子对象按约 200~400 B 估算。Flash/RAM 均会在不同 LVGL 配置与编译器优化下变化，请以最终链接 map 文件为准。TouchUI 仅做工程级提示，不承诺与实机完全一致。
 
-## 8. 生成时警告
+## 9. 生成时警告
 
 ${warnBlock}
 
-## 9. 验证范围与限制（如实说明）
+## 10. 验证范围与限制（如实说明）
 
 - 本生成器按 LVGL 8.3 API 生成代码；仓库验证脚本使用真实 LVGL 8.3.11 源码在主机 GCC 下编译、链接并运行冒烟测试，并使用 ARM GCC 交叉编译验证语法与可移植性。
 - 未在正点原子 4.3 寸 TFTLCD 实机上运行验证；显示/触摸驱动、时序、FSMC/SPI/RGB 配置、DMA 与内存布局需由你在真实硬件上完成并验证。
 - 数字键盘依赖 \`lv_textarea\`，每次按键触发 \`LV_EVENT_VALUE_CHANGED\`；导出字符含中文时请使用 UTF-8 编码保存源文件。
 - 字体由浏览器 Canvas 光栅化生成 4bpp LVGL 原生格式，不是官方 lv_font_conv 的压缩格式；对于复杂文字排版/连字（阿拉伯文等）不做支持。
 - 图片按像素转换时采用浏览器 Canvas 缩放；SVG 先栅格化，GIF 仅取首帧。
-- 默认 LVGL 字体不含中文字形；中文界面请在工程中导入 TTF/OTF 并绑定到控件。
+- 默认 LVGL 字体不含中文字形；中文界面请在工程中导入 TTF/OTF 并绑定到控件。若所选字体缺少界面文字/事件文本/流程文本中的某些字符，导出时会在「生成时警告」中列出被跳过的字符。
+- 1.1 新增能力（新控件、Flex/Grid 自动布局、流程节点、表达式/CSV 回放、Modbus 编解码、设计令牌）已在本仓库真实 LVGL 8.3.11 主机编译与运行时测试中验证；通信层只验证帧编解码，不验证真实串口/网口/CAN 时序与电气层，需在实机上验证。
 - 本工程导出时统计：页面 ${stats.pageCount}，控件 ${stats.widgetCount}，事件 ${stats.eventCount}，变量 ${stats.variableCount}。
 `;
 }
@@ -582,10 +630,23 @@ export function generateCoreFiles(
 
   files.push({ path: 'TouchUI/ui.h', content: generateUiH(ctx) });
   files.push({ path: 'TouchUI/ui.c', content: generateUiC(ctx) });
+  files.push({ path: 'TouchUI/ui_theme.h', content: generateThemeH(ctx) });
   files.push({ path: 'TouchUI/ui_events.h', content: generateEventsH() });
   files.push({ path: 'TouchUI/ui_events.c', content: generateEventsC(ctx) });
   files.push({ path: 'TouchUI/ui_variables.h', content: generateVariablesH(ctx) });
   files.push({ path: 'TouchUI/ui_variables.c', content: generateVariablesC(ctx) });
+  if (hasFlows(ctx)) {
+    files.push({ path: 'TouchUI/ui_flows.h', content: generateFlowsH(ctx) });
+    files.push({ path: 'TouchUI/ui_flows.c', content: generateFlowsC(ctx) });
+  }
+  if (hasReplay(ctx)) {
+    files.push({ path: 'TouchUI/ui_replay.h', content: generateReplayH() });
+    files.push({ path: 'TouchUI/ui_replay.c', content: generateReplayC(ctx) });
+  }
+  if (hasComm(ctx)) {
+    files.push({ path: 'TouchUI/ui_comm.h', content: generateCommH(ctx) });
+    files.push({ path: 'TouchUI/ui_comm.c', content: generateCommC(ctx) });
+  }
 
   const userC = ctx.project.userCode?.c ?? '';
   const userH = ctx.project.userCode?.h ?? '';
@@ -641,4 +702,5 @@ export function computeStats(ctx: GenContext, files: ExportFile[], images: Gener
 }
 
 export { generateEventsC, generateEventsH, generatePages, generateVariablesC, generateVariablesH };
+export { generateFlowsC, generateFlowsH, generateReplayC, generateReplayH, generateCommC, generateCommH };
 export { countChars };

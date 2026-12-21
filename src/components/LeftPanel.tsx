@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Shapes, Files, Layers, ImagePlus, Braces, Plus, Copy, Trash2, Star, Eye, EyeOff, Lock, LockOpen,
   ChevronUp, ChevronDown, Upload, Check, X, Type, Image as ImageIcon, GripVertical, CircleDot,
@@ -10,6 +10,8 @@ import { importAssetFile, ensureFontLoaded } from '../core/assets';
 import { collectFontChars } from '../core/codegen/context';
 import type { WidgetType, UiVariable, Asset } from '../types';
 import { WidgetTypeIcon } from './WidgetIcon';
+import { parseCsvReplay } from '../core/replay';
+import { tryParseExpr } from '../core/expr';
 
 const TABS: { id: LeftTab; label: string; icon: typeof Shapes }[] = [
   { id: 'controls', label: '控件', icon: Shapes },
@@ -50,13 +52,14 @@ function ControlsTab() {
   const addWidget = useEditor((s) => s.addWidget);
   const groups: Array<{ name: string; types: WidgetType[] }> = [
     { name: '基础控件', types: ['label', 'button', 'image', 'panel'] },
-    { name: '输入控件', types: ['switch', 'slider', 'checkbox', 'dropdown', 'textarea', 'keypad'] },
+    { name: '输入控件', types: ['switch', 'slider', 'checkbox', 'dropdown', 'textarea', 'keypad', 'roller'] },
     { name: '显示控件', types: ['bar', 'arc', 'led', 'value', 'chart'] },
+    { name: '高级控件', types: ['table', 'calendar', 'qrcode', 'list'] },
   ];
   return (
     <>
       <div className="panel-head">
-        <div className="panel-title"><Shapes size={14} /> 控件库 <span className="count">15</span></div>
+        <div className="panel-title"><Shapes size={14} /> 控件库 <span className="count">{Object.keys(CONTROL_META).length}</span></div>
       </div>
       <div className="panel-body">
         {groups.map((g) => (
@@ -360,6 +363,103 @@ function AssetsTab() {
   );
 }
 
+function CsvReplayEditor({ v, updateVariable }: { v: UiVariable; updateVariable: (id: string, patch: Partial<UiVariable>) => void }) {
+  const [text, setText] = useState(() => (v.csv?.values ?? []).join('\n'));
+  useEffect(() => { setText((v.csv?.values ?? []).join('\n')); }, [v.id]);
+  const parsed = parseCsvReplay(text);
+  const commit = () => {
+    const cur = v.csv?.values ?? [];
+    if (cur.length === parsed.values.length && cur.every((n, i) => n === parsed.values[i])) return;
+    updateVariable(v.id, { csv: { intervalMs: v.csv?.intervalMs ?? 1000, loop: v.csv?.loop !== false, values: parsed.values } });
+  };
+  return (
+    <div style={{ gridColumn: '1 / -1', display: 'grid', gap: 5 }}>
+      <label style={{ fontSize: 11, color: 'var(--muted)' }}>CSV 回放数据（每行一个数值，或两列 t,v 取第二列；支持 # 注释与表头，失焦保存）</label>
+      <textarea
+        className="textarea mono"
+        rows={4}
+        value={text}
+        spellCheck={false}
+        placeholder={'0\n12.5\n25\n37.5\n50'}
+        data-testid={`csv-editor-${v.name}`}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={commit}
+      />
+      <div className="field-inline" style={{ gap: 6 }}>
+        <span className="hint" style={{ flex: 1 }}>{parsed.values.length} 个采样点{parsed.skipped ? `，跳过 ${parsed.skipped} 行` : ''}</span>
+        <div className="num-field" style={{ width: 92 }}>
+          <input
+            className="input"
+            type="number"
+            min={10}
+            step={50}
+            value={v.csv?.intervalMs ?? 1000}
+            title="回放间隔（毫秒）"
+            onChange={(e) => updateVariable(v.id, { csv: { intervalMs: Math.max(10, Number(e.target.value) || 1000), loop: v.csv?.loop !== false, values: v.csv?.values ?? parsed.values } })}
+          />
+          <span className="unit">ms</span>
+        </div>
+        <label className="check-row" style={{ fontSize: 11, whiteSpace: 'nowrap' }}>
+          <input
+            type="checkbox"
+            checked={v.csv?.loop !== false}
+            onChange={(e) => updateVariable(v.id, { csv: { intervalMs: v.csv?.intervalMs ?? 1000, loop: e.target.checked, values: v.csv?.values ?? parsed.values } })}
+          /> 循环
+        </label>
+      </div>
+    </div>
+  );
+}
+
+function CommBindingEditor({ v, updateVariable }: { v: UiVariable; updateVariable: (id: string, patch: Partial<UiVariable>) => void }) {
+  const conns = useEditor((s) => s.project.comm?.connections ?? []);
+  const c = v.comm;
+  const conn = c ? conns.find((x) => x.id === c.connectionId) : undefined;
+  return (
+    <details className="var-comm" style={{ gridColumn: '1 / -1', fontSize: 11 }} data-testid={`comm-editor-${v.name}`}>
+      <summary style={{ cursor: 'pointer', color: c ? 'var(--accent-2)' : 'var(--muted)' }}>
+        通信映射：{c ? `${conn?.name ?? '连接缺失'} · ${{ holding: '保持寄存器', input: '输入寄存器', coil: '线圈', discrete: '离散输入' }[c.register]} ${c.address}` : '未配置'}
+      </summary>
+      {conns.length === 0 ? (
+        <div className="hint" style={{ marginTop: 4 }}>还没有通信连接。请先在顶部菜单「工具 → 通信配置」中添加 Modbus / UART / CAN 连接。</div>
+      ) : (
+        <div style={{ display: 'grid', gridTemplateColumns: '58px 1fr', gap: 4, alignItems: 'center', marginTop: 5 }}>
+          <label>连接</label>
+          <select
+            className="select"
+            value={c?.connectionId ?? ''}
+            onChange={(e) => {
+              const id = e.target.value;
+              if (!id) updateVariable(v.id, { comm: null });
+              else updateVariable(v.id, { comm: { connectionId: id, register: c?.register ?? 'holding', address: c?.address ?? 0, scale: c?.scale ?? 1, offset: c?.offset ?? 0 } });
+            }}
+          >
+            <option value="">未配置</option>
+            {conns.map((x) => <option key={x.id} value={x.id}>{x.name}（{x.protocol}）</option>)}
+          </select>
+          {c && (
+            <>
+              <label>寄存器</label>
+              <select className="select" value={c.register} onChange={(e) => updateVariable(v.id, { comm: { ...c, register: e.target.value as NonNullable<UiVariable['comm']>['register'] } })}>
+                <option value="holding">保持寄存器（FC03）</option>
+                <option value="input">输入寄存器（FC04）</option>
+                <option value="coil">线圈（FC01）</option>
+                <option value="discrete">离散输入（FC02）</option>
+              </select>
+              <label>地址</label>
+              <input className="input" type="number" min={0} max={65535} value={c.address} onChange={(e) => updateVariable(v.id, { comm: { ...c, address: Math.max(0, Math.min(65535, Math.round(Number(e.target.value) || 0))) } })} />
+              <label>缩放</label>
+              <input className="input" type="number" step={0.1} value={c.scale ?? 1} title="变量值 = 原始值 × scale + offset" onChange={(e) => updateVariable(v.id, { comm: { ...c, scale: Number(e.target.value) || 1 } })} />
+              <label>偏移</label>
+              <input className="input" type="number" step={0.1} value={c.offset ?? 0} onChange={(e) => updateVariable(v.id, { comm: { ...c, offset: Number(e.target.value) || 0 } })} />
+            </>
+          )}
+        </div>
+      )}
+    </details>
+  );
+}
+
 function VarCard({ v, index, onRemove }: { v: UiVariable; index: number; onRemove: (id: string) => void }) {
   const updateVariable = useEditor((s) => s.updateVariable);
   const bindCount = useEditor((s) => s.project.pages.reduce((n, p) => n + p.widgets.filter((w) => w.binding?.variableId === v.id).length, 0));
@@ -369,6 +469,8 @@ function VarCard({ v, index, onRemove }: { v: UiVariable; index: number; onRemov
     else setName(v.name);
   };
   const isString = v.type === 'string';
+  const isWave = ['sine', 'ramp', 'random'].includes(v.simMode);
+  const exprStatus = v.simMode === 'expr' ? tryParseExpr(v.script ?? '') : null;
   return (
     <div className="var-card" data-testid={`var-card-${v.name}`} data-var-id={v.id}>
       <div className="var-card-head">
@@ -406,13 +508,15 @@ function VarCard({ v, index, onRemove }: { v: UiVariable; index: number; onRemov
           <input className="input" style={{ width: 62 }} value={v.unit ?? ''} placeholder="单位" onChange={(e) => updateVariable(v.id, { unit: e.target.value })} />
         </div>
         <label>模拟数据</label>
-        <select className="select" value={v.simMode} onChange={(e) => updateVariable(v.id, { simMode: e.target.value as UiVariable['simMode'] })}>
+        <select className="select" data-testid={`sim-mode-${v.name}`} value={v.simMode} onChange={(e) => updateVariable(v.id, { simMode: e.target.value as UiVariable['simMode'] })}>
           <option value="manual">手动 / 事件驱动</option>
           <option value="sine">正弦波传感器</option>
           <option value="ramp">线性增长（斜坡）</option>
           <option value="random">随机波动</option>
+          <option value="csv">CSV 数据回放</option>
+          <option value="expr">表达式脚本 f(t)</option>
         </select>
-        {v.simMode !== 'manual' && (
+        {isWave && (
           <>
             <label>范围</label>
             <div className="grid-3">
@@ -422,6 +526,26 @@ function VarCard({ v, index, onRemove }: { v: UiVariable; index: number; onRemov
             </div>
           </>
         )}
+        {v.simMode === 'expr' && (
+          <>
+            <label>表达式</label>
+            <div style={{ display: 'grid', gap: 4 }}>
+              <input
+                className="input mono"
+                value={v.script ?? ''}
+                placeholder="例如 sin(t * 2) * 50 + 50"
+                spellCheck={false}
+                data-testid={`expr-script-${v.name}`}
+                onChange={(e) => updateVariable(v.id, { script: e.target.value })}
+              />
+              <div className="hint" style={{ color: exprStatus?.error ? '#fbbf24' : '#5b6c84', lineHeight: 1.5 }}>
+                {exprStatus?.error ? `⚠ ${exprStatus.error}` : '变量 t 为仿真秒数；支持 + - * / % ^、括号、pi、sin/cos/tan/abs/floor/ceil/round/sqrt/min/max/pow。'}
+              </div>
+            </div>
+          </>
+        )}
+        {v.simMode === 'csv' && <CsvReplayEditor v={v} updateVariable={updateVariable} />}
+        <CommBindingEditor v={v} updateVariable={updateVariable} />
       </div>
       <div className="var-card-foot">
         <span>{bindCount} 个控件绑定</span>

@@ -1,6 +1,9 @@
 import { create } from 'zustand';
 import { produce } from 'immer';
-import type { Action, Asset, EventTrigger, Page, Project, ScreenConfig, UiVariable, UserCode, Widget, WidgetEvent, WidgetType } from '../types';
+import type {
+  Action, Asset, CommConnection, CommProtocol, EventTrigger, Flow, FlowEdge, FlowNode, FlowNodeConfig, FlowNodeType,
+  LayoutConfig, Page, Project, ScreenConfig, ThemeDef, UiVariable, UserCode, Widget, WidgetEvent, WidgetType,
+} from '../types';
 import {
   cloneWidget,
   createBlankPage,
@@ -13,10 +16,13 @@ import {
 import { AUTOSAVE_KEY, loadRecent, parseProjectJSON, serializeProject, validateProject } from '../core/projectIO';
 import { createExampleProject } from '../core/example';
 import { snapValue } from '../core/geometry';
+import { effectiveRects } from '../core/layout';
+import { createFlow, createFlowNode } from '../core/flows';
+import { makeTheme } from '../core/theme';
 
 export type LeftTab = 'controls' | 'pages' | 'layers' | 'assets' | 'variables';
 export type AlignKind = 'left' | 'hcenter' | 'right' | 'top' | 'vcenter' | 'bottom';
-export type ModalKind = 'newproject' | 'export' | 'versions' | 'usercode' | 'shortcuts' | 'about' | 'screen' | null;
+export type ModalKind = 'newproject' | 'export' | 'versions' | 'usercode' | 'shortcuts' | 'about' | 'screen' | 'flows' | 'themes' | 'comm' | 'ai' | 'templates' | null;
 
 export interface ToastItem {
   id: number;
@@ -141,6 +147,32 @@ interface EditorState {
   // ----- screen / user code -----
   updateScreen: (patch: Partial<ScreenConfig>) => void;
   updateUserCode: (patch: Partial<UserCode>) => void;
+
+  // ----- 自动布局父子关系 -----
+  setWidgetParent: (id: string, parentId: string | null) => void;
+  setWidgetLayout: (id: string, layout: LayoutConfig | undefined) => void;
+
+  // ----- 设计令牌主题 -----
+  setActiveTheme: (id: string) => void;
+  addTheme: (name: string, baseId?: string) => string;
+  updateTheme: (id: string, patch: Partial<Pick<ThemeDef, 'name'>>) => void;
+  updateThemeToken: (themeId: string, token: string, color: string) => void;
+  removeTheme: (id: string) => void;
+
+  // ----- 通信配置 -----
+  addCommConnection: (protocol?: CommProtocol) => string;
+  updateCommConnection: (id: string, patch: Partial<CommConnection>) => void;
+  removeCommConnection: (id: string) => void;
+
+  // ----- 逻辑流程 -----
+  addFlow: (name?: string) => string;
+  updateFlow: (id: string, patch: Partial<Pick<Flow, 'name' | 'enabled'>>) => void;
+  removeFlow: (id: string) => void;
+  addFlowNode: (flowId: string, type: FlowNodeType, x: number, y: number) => string | null;
+  updateFlowNode: (flowId: string, nodeId: string, patch?: Partial<Pick<FlowNode, 'name' | 'x' | 'y'>>, configPatch?: Partial<FlowNodeConfig>) => void;
+  removeFlowNode: (flowId: string, nodeId: string) => void;
+  addFlowEdge: (flowId: string, from: string, port: FlowEdge['port'], to: string) => void;
+  removeFlowEdge: (flowId: string, edgeId: string) => void;
 }
 
 function loadInitialProject(): Project {
@@ -198,6 +230,10 @@ function remapCopiedWidgets(clipboard: Widget[], targetPage: Page, offset: numbe
     }));
     if (copy.type === 'keypad' && copy.targetId && idMap.has(copy.targetId)) copy.targetId = idMap.get(copy.targetId);
   });
+  // 复制集合内部的父子容器关系重映射；父容器不在复制集合内则脱离
+  for (const copy of copies) {
+    if (copy.parentId) copy.parentId = idMap.get(copy.parentId) ?? null;
+  }
   // 目标页面外的引用保留原 ID
   void targetPage;
   return copies;
@@ -436,6 +472,14 @@ export const useEditor = create<EditorState>()((set, get) => {
             for (const ev of w.events) ev.actions = ev.actions.filter((a) => !(a.type === 'goto_page' && a.pageId === id));
           }
         }
+        const widgetIds = new Set(d.pages.flatMap((p) => p.widgets.map((w) => w.id)));
+        for (const flow of d.flows ?? []) {
+          for (const node of flow.nodes) {
+            if (node.type === 'goto_page' && node.config.pageId === id) node.config.pageId = '';
+            if (node.config.widgetId && !widgetIds.has(node.config.widgetId)) node.config.widgetId = '';
+            if (node.config.targetWidgetId && !widgetIds.has(node.config.targetWidgetId)) node.config.targetWidgetId = '';
+          }
+        }
       });
       if (s.activePageId === id) set({ activePageId: get().project.pages[0].id, selectedIds: [] });
     },
@@ -505,11 +549,19 @@ export const useEditor = create<EditorState>()((set, get) => {
         for (const p of d.pages) {
           p.widgets = p.widgets.filter((w) => !idSet.has(w.id));
           for (const w of p.widgets) {
+            if (w.parentId && idSet.has(w.parentId)) w.parentId = null;
             w.events = w.events.filter((ev) => !(ev.actions.length && false));
             for (const ev of w.events) {
               ev.actions = ev.actions.filter((a) => !((a.type === 'set_text' || a.type === 'set_color' || a.type === 'set_visible') && idSet.has(a.targetId)));
             }
             if (w.type === 'keypad' && w.targetId && idSet.has(w.targetId)) w.targetId = '';
+          }
+        }
+        // 流程节点对已删除控件的引用置空（不自动删除节点，避免用户连线丢失）
+        for (const flow of d.flows ?? []) {
+          for (const node of flow.nodes) {
+            if (node.config.widgetId && idSet.has(node.config.widgetId)) node.config.widgetId = '';
+            if (node.config.targetWidgetId && idSet.has(node.config.targetWidgetId)) node.config.targetWidgetId = '';
           }
         }
       });
@@ -677,6 +729,9 @@ export const useEditor = create<EditorState>()((set, get) => {
           if (w.binding?.variableId === id) w.binding = null;
           for (const ev of w.events) ev.actions = ev.actions.filter((a) => !((a.type === 'set_var' || a.type === 'add_var') && a.variableId === id));
         }
+        for (const flow of d.flows ?? []) {
+          for (const node of flow.nodes) if (node.config.variableId === id) node.config.variableId = '';
+        }
       });
     },
 
@@ -760,6 +815,150 @@ export const useEditor = create<EditorState>()((set, get) => {
       setTimeout(() => get().fitView(), 0);
     },
     updateUserCode: (patch) => commit((d) => { d.userCode = { ...d.userCode, ...patch }; }),
+
+    // ----- 自动布局父子关系 -----
+    setWidgetParent: (id, parentId) => {
+      commit((d) => {
+        const p = d.pages.find((x) => x.widgets.some((w) => w.id === id));
+        const w = p?.widgets.find((x) => x.id === id);
+        if (!p || !w) return;
+        if (w.parentId === parentId) return;
+        if (parentId) {
+          if (parentId === id) return;
+          const parent = p.widgets.find((x) => x.id === parentId);
+          if (!parent || parent.type !== 'panel') return;
+          // 防止父子循环
+          let cur: string | null | undefined = parent.parentId;
+          let guard = 0;
+          while (cur && guard++ < 64) {
+            if (cur === id) return;
+            cur = p.widgets.find((x) => x.id === cur)?.parentId;
+          }
+        }
+        // 脱离自动布局容器时，把当前布局位置固化为绝对坐标
+        if (!parentId && w.parentId) {
+          const rect = effectiveRects(p).get(id);
+          if (rect) { w.x = rect.x; w.y = rect.y; }
+        }
+        w.parentId = parentId;
+      });
+    },
+    setWidgetLayout: (id, layout) => commit((d) => {
+      const p = d.pages.find((x) => x.widgets.some((w) => w.id === id));
+      const w = p?.widgets.find((x) => x.id === id);
+      if (!w || w.type !== 'panel') return;
+      if (layout && layout.type !== 'none') w.layout = layout;
+      else delete w.layout;
+    }),
+
+    // ----- 设计令牌主题 -----
+    setActiveTheme: (id) => commit((d) => {
+      if ((d.themes ?? []).some((t) => t.id === id)) d.activeThemeId = id;
+    }),
+    addTheme: (name, baseId) => {
+      const s = get();
+      const base = (s.project.themes ?? []).find((t) => t.id === (baseId ?? s.project.activeThemeId)) ?? (s.project.themes ?? [])[0];
+      const theme = makeTheme(newId('theme'), name || `主题 ${(s.project.themes?.length ?? 0) + 1}`, base);
+      commit((d) => {
+        if (!d.themes) d.themes = [];
+        d.themes.push(theme);
+      });
+      return theme.id;
+    },
+    updateTheme: (id, patch) => commit((d) => {
+      const t = (d.themes ?? []).find((x) => x.id === id);
+      if (t) Object.assign(t, patch);
+    }),
+    updateThemeToken: (themeId, token, color) => commit((d) => {
+      const t = (d.themes ?? []).find((x) => x.id === themeId);
+      if (t) t.tokens = { ...(t.tokens ?? {}), [token]: color };
+    }),
+    removeTheme: (id) => {
+      const s = get();
+      if ((s.project.themes ?? []).length <= 1) { s.toast('至少保留一个主题', 'warn'); return; }
+      commit((d) => {
+        d.themes = (d.themes ?? []).filter((t) => t.id !== id);
+        if (d.activeThemeId === id) d.activeThemeId = d.themes[0].id;
+      });
+    },
+
+    // ----- 通信配置 -----
+    addCommConnection: (protocol = 'modbus_rtu') => {
+      const s = get();
+      const n = (s.project.comm?.connections?.length ?? 0) + 1;
+      const base: CommConnection = { id: newId('conn'), name: `连接 ${n}`, protocol };
+      if (protocol === 'modbus_rtu') Object.assign(base, { slaveId: 1, baudRate: 9600, dataBits: 8, parity: 'none', stopBits: 1 });
+      else if (protocol === 'modbus_tcp') Object.assign(base, { host: '192.168.1.10', port: 502, slaveId: 1 });
+      else if (protocol === 'uart') Object.assign(base, { baudRate: 115200, dataBits: 8, parity: 'none', stopBits: 1 });
+      else Object.assign(base, { canBitrate: 500000 });
+      commit((d) => {
+        if (!d.comm) d.comm = { connections: [] };
+        d.comm.connections.push(base);
+      });
+      return base.id;
+    },
+    updateCommConnection: (id, patch) => commit((d) => {
+      if (!d.comm) d.comm = { connections: [] };
+      const c = d.comm.connections.find((x) => x.id === id);
+      if (c) Object.assign(c, patch);
+    }),
+    removeCommConnection: (id) => commit((d) => {
+      if (!d.comm) return;
+      d.comm.connections = d.comm.connections.filter((c) => c.id !== id);
+      for (const v of d.variables) if (v.comm?.connectionId === id) v.comm = null;
+    }),
+
+    // ----- 逻辑流程 -----
+    addFlow: (name) => {
+      const flow = createFlow(name, get().project.flows ?? []);
+      commit((d) => {
+        if (!d.flows) d.flows = [];
+        d.flows.push(flow);
+      });
+      return flow.id;
+    },
+    updateFlow: (id, patch) => commit((d) => {
+      const f = (d.flows ?? []).find((x) => x.id === id);
+      if (f) Object.assign(f, patch);
+    }),
+    removeFlow: (id) => commit((d) => {
+      d.flows = (d.flows ?? []).filter((f) => f.id !== id);
+    }),
+    addFlowNode: (flowId, type, x, y) => {
+      const flow = (get().project.flows ?? []).find((f) => f.id === flowId);
+      if (!flow) return null;
+      const node = createFlowNode(type, x, y, flow.nodes);
+      commit((d) => {
+        const f = (d.flows ?? []).find((x2) => x2.id === flowId);
+        if (f) f.nodes.push(node);
+      });
+      return node.id;
+    },
+    updateFlowNode: (flowId, nodeId, patch, configPatch) => commit((d) => {
+      const f = (d.flows ?? []).find((x) => x.id === flowId);
+      const n = f?.nodes.find((x) => x.id === nodeId);
+      if (!n) return;
+      if (patch) Object.assign(n, patch);
+      if (configPatch) n.config = { ...n.config, ...configPatch };
+    }),
+    removeFlowNode: (flowId, nodeId) => commit((d) => {
+      const f = (d.flows ?? []).find((x) => x.id === flowId);
+      if (!f) return;
+      f.nodes = f.nodes.filter((n) => n.id !== nodeId);
+      f.edges = f.edges.filter((e) => e.from !== nodeId && e.to !== nodeId);
+    }),
+    addFlowEdge: (flowId, from, port, to) => commit((d) => {
+      const f = (d.flows ?? []).find((x) => x.id === flowId);
+      if (!f || from === to) return;
+      if (!f.nodes.some((n) => n.id === from) || !f.nodes.some((n) => n.id === to)) return;
+      // 一个输出端口只保留一条连线（重新连线即替换）
+      f.edges = f.edges.filter((e) => !(e.from === from && e.port === port));
+      f.edges.push({ id: newId('edge'), from, port, to });
+    }),
+    removeFlowEdge: (flowId, edgeId) => commit((d) => {
+      const f = (d.flows ?? []).find((x) => x.id === flowId);
+      if (f) f.edges = f.edges.filter((e) => e.id !== edgeId);
+    }),
   };
 });
 

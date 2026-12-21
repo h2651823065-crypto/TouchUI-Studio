@@ -1,13 +1,17 @@
 import { z } from 'zod';
-import type { Project, Widget, WidgetType } from '../types';
-import { defaultUserCode, PALETTE, structuredCloneSafe } from './defaults';
+import type { Flow, Project, Widget, WidgetType } from '../types';
+import { cloneDefaultThemes, defaultUserCode, PALETTE, structuredCloneSafe } from './defaults';
+import { cloneTokens, TOKEN_DEFS } from './theme';
+import { validateFlows } from './flows';
+import { tryParseExpr } from './expr';
 
 export const PROJECT_FILE_EXT = '.touchui.json';
 export const AUTOSAVE_KEY = 'touchui.autosave.v1';
 export const SNAPSHOTS_KEY = 'touchui.snapshots.v1';
 export const RECENT_KEY = 'touchui.recent.v1';
 
-const WIDGET_TYPES: WidgetType[] = ['label', 'button', 'image', 'switch', 'slider', 'bar', 'arc', 'led', 'value', 'dropdown', 'checkbox', 'panel', 'chart', 'textarea', 'keypad'];
+const WIDGET_TYPES: WidgetType[] = ['label', 'button', 'image', 'switch', 'slider', 'bar', 'arc', 'led', 'value', 'dropdown', 'checkbox', 'panel', 'chart', 'textarea', 'keypad', 'table', 'calendar', 'qrcode', 'roller', 'list'];
+const FLOW_NODE_TYPES = ['trigger', 'timer', 'condition', 'set_var', 'set_text', 'goto_page', 'call_c', 'log', 'delay'] as const;
 
 const ActionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('goto_page'), pageId: z.string() }),
@@ -47,7 +51,7 @@ const VariableSchema = z.object({
   name: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, '变量名必须是合法 C 标识符'),
   type: z.enum(['int', 'float', 'bool', 'string']),
   initial: z.string().default('0'),
-  simMode: z.enum(['manual', 'sine', 'ramp', 'random']).default('manual'),
+  simMode: z.enum(['manual', 'sine', 'ramp', 'random', 'csv', 'expr']).default('manual'),
   simMin: z.number().default(0),
   simMax: z.number().default(100),
   simPeriod: z.number().default(10),
@@ -55,6 +59,42 @@ const VariableSchema = z.object({
 
 const AssetSchema = z.object({
   id: z.string(), name: z.string(), kind: z.enum(['image', 'font']), mime: z.string(), dataUrl: z.string(), size: z.number().default(0),
+}).passthrough();
+
+const ThemeSchema = z.object({
+  id: z.string(),
+  name: z.string().default('主题'),
+  tokens: z.record(z.string()).default({}),
+}).passthrough();
+
+const FlowNodeSchema = z.object({
+  id: z.string(),
+  type: z.enum(FLOW_NODE_TYPES),
+  name: z.string().default('节点'),
+  x: z.number().default(0),
+  y: z.number().default(0),
+  config: z.record(z.unknown()).default({}),
+}).passthrough();
+
+const FlowEdgeSchema = z.object({
+  id: z.string(),
+  from: z.string(),
+  port: z.enum(['out', 'true', 'false']).default('out'),
+  to: z.string(),
+}).passthrough();
+
+const FlowSchema = z.object({
+  id: z.string(),
+  name: z.string().default('流程'),
+  enabled: z.boolean().default(true),
+  nodes: z.array(FlowNodeSchema).default([]),
+  edges: z.array(FlowEdgeSchema).default([]),
+}).passthrough();
+
+const CommConnectionSchema = z.object({
+  id: z.string(),
+  name: z.string().default('连接'),
+  protocol: z.enum(['modbus_rtu', 'modbus_tcp', 'uart', 'can']),
 }).passthrough();
 
 const ProjectSchema = z.object({
@@ -71,6 +111,10 @@ const ProjectSchema = z.object({
   }),
   startPageId: z.string().optional(),
   userCode: z.object({ c: z.string(), h: z.string() }).optional(),
+  themes: z.array(ThemeSchema).optional(),
+  activeThemeId: z.string().optional(),
+  flows: z.array(FlowSchema).optional(),
+  comm: z.object({ connections: z.array(CommConnectionSchema).default([]) }).passthrough().optional(),
 }).passthrough();
 
 const WIDGET_DEFAULTS: Partial<Widget> = {
@@ -91,8 +135,18 @@ export function validateProject(project: Project): ValidationIssue[] {
   const assetIds = new Set(project.assets.map((a) => a.id));
   const widgetIds = new Set<string>();
   const varNames = new Set<string>();
+  const connIds = new Set<string>();
 
   if (!pageIds.has(project.startPageId)) issues.push({ level: 'error', message: `起始页面不存在：${project.startPageId}` });
+  const connSeen = new Set<string>();
+  for (const c of project.comm?.connections ?? []) {
+    if (connSeen.has(c.id)) issues.push({ level: 'error', message: `通信连接 ID 重复：${c.id}` });
+    connSeen.add(c.id);
+    connIds.add(c.id);
+    if ((c.protocol === 'modbus_rtu' || c.protocol === 'modbus_tcp') && (!Number.isInteger(c.slaveId ?? 1) || (c.slaveId ?? 1) < 1 || (c.slaveId ?? 1) > 247)) {
+      issues.push({ level: 'warning', message: `通信连接「${c.name}」的从站地址应在 1~247 之间` });
+    }
+  }
   for (const v of project.variables) {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(v.name)) issues.push({ level: 'error', message: `变量名非法：${v.name}` });
     if (varNames.has(v.name)) issues.push({ level: 'error', message: `变量名重复：${v.name}` });
@@ -102,6 +156,19 @@ export function validateProject(project: Project): ValidationIssue[] {
     }
     if (v.type === 'bool' && v.initial.trim() !== '' && v.initial.trim() !== 'true' && v.initial.trim() !== 'false') {
       issues.push({ level: 'warning', message: `变量 ${v.name} 是 bool 类型，初始值应为 true 或 false` });
+    }
+    if (v.simMode === 'expr') {
+      const parsedExpr = tryParseExpr(v.script ?? '');
+      if (parsedExpr.error) issues.push({ level: 'warning', message: `变量 ${v.name} 的表达式脚本有误：${parsedExpr.error}` });
+    }
+    if (v.simMode === 'csv' && !(v.csv?.values?.length)) {
+      issues.push({ level: 'warning', message: `变量 ${v.name} 选择了 CSV 回放模式但还没有回放数据` });
+    }
+    if (v.comm) {
+      if (!connIds.has(v.comm.connectionId)) issues.push({ level: 'error', message: `变量 ${v.name} 的通信映射引用了不存在的连接` });
+      if (!Number.isFinite(v.comm.address) || v.comm.address < 0 || v.comm.address > 65535) {
+        issues.push({ level: 'error', message: `变量 ${v.name} 的寄存器地址必须在 0~65535 之间` });
+      }
     }
   }
 
@@ -129,6 +196,91 @@ export function validateProject(project: Project): ValidationIssue[] {
       }
     }
   }
+
+  // 设计令牌主题校验
+  const themes = project.themes ?? [];
+  const themeIds = new Set<string>();
+  for (const t of themes) {
+    if (themeIds.has(t.id)) issues.push({ level: 'error', message: `主题 ID 重复：${t.id}` });
+    themeIds.add(t.id);
+    for (const def of TOKEN_DEFS) {
+      const hex = t.tokens?.[def.key];
+      if (hex !== undefined && !/^#[0-9a-fA-F]{6}$/.test(hex)) {
+        issues.push({ level: 'warning', message: `主题「${t.name}」的令牌 ${def.key} 不是 #RRGGBB 颜色：${hex}` });
+      }
+    }
+  }
+  if (themes.length && !themeIds.has(project.activeThemeId)) {
+    issues.push({ level: 'error', message: `当前主题不存在：${project.activeThemeId}` });
+  }
+  if (themes.length) {
+    const activeTheme = themes.find((t) => t.id === project.activeThemeId) ?? themes[0];
+    const tokenKeys = new Set(Object.keys(activeTheme.tokens ?? {}));
+    const checkColorRef = (value: string | undefined, where: string, field: string) => {
+      if (typeof value === 'string' && value.startsWith('@') && value.length > 1 && !tokenKeys.has(value.slice(1))) {
+        issues.push({ level: 'warning', message: `${where} 的 ${field} 引用了当前主题不存在的令牌 ${value}，导出时将回退为 #64748b` });
+      }
+    };
+    for (const page of project.pages) {
+      checkColorRef(page.background, `页面「${page.name}」`, '背景');
+      for (const w of page.widgets) {
+        const fields = ['bgColor', 'borderColor', 'shadowColor', 'textColor', 'color', 'trackColor', 'knobColor', 'offColor', 'keyColor', 'gridColor'] as const;
+        for (const f of fields) checkColorRef(w[f] as string | undefined, `「${page.name} / ${w.name}」`, f);
+      }
+    }
+  }
+
+  // 自动布局与父子容器校验
+  for (const page of project.pages) {
+    const byId = new Map(page.widgets.map((w) => [w.id, w]));
+    for (const w of page.widgets) {
+      const where = `「${page.name} / ${w.name}」`;
+      if (w.parentId) {
+        const parent = byId.get(w.parentId);
+        if (!parent) issues.push({ level: 'error', message: `${where} 所属的父容器不存在` });
+        else if (parent.id === w.id) issues.push({ level: 'error', message: `${where} 不能以自己为父容器` });
+        else if (parent.type !== 'panel') issues.push({ level: 'error', message: `${where} 的父容器不是面板控件` });
+        else if (!parent.layout || parent.layout.type === 'none') {
+          issues.push({ level: 'warning', message: `${where} 的父容器「${parent.name}」未启用自动布局，子控件将按绝对坐标生成` });
+        }
+      }
+      if (w.type === 'panel' && w.layout && w.layout.type !== 'none') {
+        const cols = Math.round(w.layout.columns ?? 1);
+        if (cols < 1 || cols > 12) issues.push({ level: 'warning', message: `${where} 的网格列数应在 1~12 之间` });
+        if ((w.layout.gap ?? 0) < 0 || (w.layout.padding ?? 0) < 0) issues.push({ level: 'warning', message: `${where} 的间距与内边距不能为负数` });
+      }
+      if (w.type === 'table') {
+        const rows = w.rows ?? w.tableData?.length ?? 0;
+        const cols = w.cols ?? w.tableData?.[0]?.length ?? 0;
+        if (rows < 1 || rows > 64) issues.push({ level: 'warning', message: `${where} 的表格行数应在 1~64 之间` });
+        if (cols < 1 || cols > 16) issues.push({ level: 'warning', message: `${where} 的表格列数应在 1~16 之间` });
+      }
+      let cur = w.parentId ?? null;
+      let guard = 0;
+      const seen = new Set<string>([w.id]);
+      while (cur && guard++ < 64) {
+        if (seen.has(cur)) {
+          issues.push({ level: 'error', message: `${where} 的父子容器关系形成循环` });
+          break;
+        }
+        seen.add(cur);
+        cur = byId.get(cur)?.parentId ?? null;
+      }
+    }
+  }
+
+  // 逻辑流程校验
+  const flowIds = new Set<string>();
+  for (const flow of project.flows ?? []) {
+    if (flowIds.has(flow.id)) issues.push({ level: 'error', message: `流程 ID 重复：${flow.id}` });
+    flowIds.add(flow.id);
+    const nodeIds = new Set(flow.nodes.map((n) => n.id));
+    for (const e of flow.edges) {
+      if (!nodeIds.has(e.from) || !nodeIds.has(e.to)) issues.push({ level: 'warning', message: `流程「${flow.name}」存在指向不存在节点的连线` });
+    }
+    if (new Set(flow.nodes.map((n) => n.id)).size !== flow.nodes.length) issues.push({ level: 'error', message: `流程「${flow.name}」存在重复节点 ID` });
+  }
+  for (const msg of validateFlows(project)) issues.push({ level: 'warning', message: msg });
   return issues;
 }
 
@@ -144,6 +296,22 @@ export function normalizeProject(raw: unknown): { project: Project; warnings: st
   const startPageId = parsed.startPageId && pages.some((p) => p.id === parsed.startPageId) ? parsed.startPageId : pages[0].id;
   if (parsed.startPageId && startPageId !== parsed.startPageId) warnings.push('起始页面不存在，已改为第一个页面。');
   const userCode = parsed.userCode ?? defaultUserCode(parsed.name);
+  const themes = parsed.themes && parsed.themes.length
+    ? parsed.themes.map((t, i) => ({ id: t.id || `theme-${i + 1}`, name: t.name || `主题 ${i + 1}`, tokens: cloneTokens(t.tokens as Record<string, string>) }))
+    : cloneDefaultThemes();
+  if (!parsed.themes || !parsed.themes.length) {
+    warnings.push('工程未包含设计令牌主题，已补齐默认主题（深色工业 / 浅色车间 / 高对比度）。');
+  }
+  const activeThemeId = parsed.activeThemeId && themes.some((t) => t.id === parsed.activeThemeId) ? parsed.activeThemeId : themes[0].id;
+  if (parsed.activeThemeId && activeThemeId !== parsed.activeThemeId) warnings.push('当前主题不存在，已切换为第一个主题。');
+  const flows = ((parsed.flows ?? []) as unknown as Flow[]).map((f) => ({
+    id: f.id,
+    name: f.name || '流程',
+    enabled: f.enabled !== false,
+    nodes: (f.nodes ?? []).map((n) => ({ ...n, config: n.config ?? {} })),
+    edges: (f.edges ?? []).map((e) => ({ ...e, port: (e.port === 'true' || e.port === 'false' ? e.port : 'out') as Flow['edges'][number]['port'] })),
+  }));
+  const comm = { connections: ((parsed.comm?.connections ?? []) as unknown as Project['comm']['connections']).map((c) => ({ ...c })) };
   const project: Project = {
     schemaVersion: 1,
     id: typeof anyRaw.id === 'string' ? anyRaw.id : `proj_${Date.now().toString(36)}`,
@@ -156,6 +324,10 @@ export function normalizeProject(raw: unknown): { project: Project; warnings: st
     assets: parsed.assets as Project['assets'],
     userCode,
     startPageId,
+    themes,
+    activeThemeId,
+    flows,
+    comm,
   };
   return { project, warnings };
 }

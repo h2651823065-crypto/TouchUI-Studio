@@ -1,5 +1,5 @@
 import type { Action, Asset, Project, UiVariable, Widget, WidgetEvent } from '../types';
-import { createWidget, defaultUserCode, PALETTE } from './defaults';
+import { cloneDefaultThemes, createWidget, DEFAULT_THEMES, defaultUserCode, PALETTE } from './defaults';
 import { EXAMPLE_FONT_DATA_URL, EXAMPLE_FONT_SIZE_BYTES } from '../generated/exampleFontData';
 
 const FONT = 'font-cn-example';
@@ -338,5 +338,9 @@ export function createExampleProject(): Project {
     assets,
     userCode: defaultUserCode('工业电机控制面板示例'),
     startPageId: PAGES.main,
+    themes: cloneDefaultThemes(),
+    activeThemeId: DEFAULT_THEMES[0].id,
+    flows: [],
+    comm: { connections: [] },
   };
 }

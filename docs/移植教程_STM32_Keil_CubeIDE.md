@@ -32,8 +32,12 @@
 ```
 TouchUI/
 ├─ ui.c / ui.h                  ui_init()、页面缓存、ui_nav_to_page()、ui_nav_back()
+├─ ui_theme.h                   当前设计令牌主题解析后的颜色宏（UI_COLOR_PRIMARY 等，可在 ui_user.c 引用）
 ├─ ui_events.c / ui_events.h    事件回调、动作执行、ui_keypad_apply()
 ├─ ui_variables.c / .h          全局变量、setter、双向绑定同步
+├─ ui_flows.c / ui_flows.h      （按需生成）逻辑流程节点函数、定时器/延时节点、启动入口 ui_flows_init()
+├─ ui_replay.c / ui_replay.h    （按需生成）表达式脚本与 CSV 回放定时器、ui_replay_init() / ui_replay_tick()
+├─ ui_comm.c / ui_comm.h        （按需生成）寄存器映射表、Modbus RTU/TCP 帧编解码、ui_comm_apply_value()
 ├─ ui_user.c / ui_user.h        你的硬件逻辑（protected，重新导出时保留工程内保存的内容）
 ├─ ui_user_weak.c               被事件调用但未在 ui_user.c 实现的函数弱符号空桩
 ├─ screens/screen_<key>.c       每个页面一个文件
@@ -46,6 +50,8 @@ TouchUI/
    ├─ ui_port_template.c        可直接编译的占位模板（需你补全）
    └─ lv_conf.example.h         与生成代码匹配的 lv_conf.h 关键配置参考
 ```
+
+> 1.1 起 `ui_theme.h` 总会生成；`ui_flows.*` / `ui_replay.*` / `ui_comm.*` 仅在工程中确实使用了逻辑流程 / 变量回放（expr、csv）/ 通信连接时才生成。如果导出包中没有某个文件，工程里就不要把对应 `.c` 加入编译。
 
 ---
 
@@ -69,6 +75,8 @@ TouchUI/
 | `LV_FONT_MONTSERRAT_14`（及用到的字号） | `1` | `lv_conf.example.h` 使用 14 号为默认字体；纯中文界面可保留，但注意不要依赖默认字体显示中文（默认字体无中文字形） |
 | `LV_FONT_DEFAULT` | `&lv_font_montserrat_14` | 生成控件都显式指定了字体；默认字体仅兜底 |
 | 控件开关 | `LV_USE_LABEL / BTN / IMG / SWITCH / SLIDER / BAR / ARC / CHECKBOX / DROPDOWN / CHART / TEXTAREA / KEYBOARD` 均 `1` | 数字键盘是自定义按钮矩阵 + `lv_textarea` 操作，不依赖 `lv_keyboard`，但保留无妨 |
+| 1.1 新控件开关 | `LV_USE_TABLE 1`、`LV_USE_CALENDAR 1`、`LV_USE_CALENDAR_HEADER_ARROW 1`、`LV_USE_CALENDAR_HEADER_DROPDOWN 1`、`LV_USE_ROLLER 1`、`LV_USE_LIST 1`、`LV_USE_QRCODE 1` | 工程用到 table / calendar / roller / list / qrcode 时必须开启；`LV_USE_QRCODE` 依赖 LVGL 内置的 `qrcodegen`（`src/extra/libs/qrcode`），需把该目录的 `.c` 一并加入编译。未使用的新控件可关闭以省 Flash |
+| 自动布局开关 | `LV_USE_FLEX 1`、`LV_USE_GRID 1` | 工程使用 Flex / Grid 容器时开启（LVGL 8.3 的 `lv_conf_template.h` 默认即为 `1`，请确认没有被你关闭；`lv_conf.example.h` 是部分配置的参考文件，未列出该项） |
 | `LV_USE_LOG` | `1`（调试期） | 发行可 `0`；`LV_LOG_PRINTF` 需实现 `printf` 输出或 `lv_log_register_print_cb` |
 | `LV_DISP_ROT_MAX_BUF` 等 | 保持默认 | — |
 
@@ -283,7 +291,7 @@ void app_lvgl_indev_init(void)
 
 ## 7. 启动顺序与主循环
 
-`ui_init()` **不会**调用 `lv_init()`，也**不会**初始化时钟/GPIO/LCD/触摸；它依次执行：变量初始化 → `ui_user_init()` → 事件初始化 → 加载启动页（`UI_START_PAGE`）。因此调用顺序必须是：
+`ui_init()` **不会**调用 `lv_init()`，也**不会**初始化时钟/GPIO/LCD/触摸；它依次执行：变量初始化 → `ui_user_init()` → 事件初始化 → `ui_replay_init()`（若生成）→ `ui_flows_init()`（若生成）→ `ui_comm_init()`（若生成）→ 加载启动页（`UI_START_PAGE`）。其中 `ui_flows_init()`/`ui_replay_init()` 会创建 `lv_timer`，因此必须在 `lv_init()` 与显示驱动注册之后调用。调用顺序必须是：
 
 ```c
 #include "lvgl.h"
@@ -374,6 +382,42 @@ void Alarm_Clear(void)
 - 不建议在 `ui_user.c` 里直接改界面对象；如需从用户代码更新界面，优先调用导出的变量 setter（`ui_var_speed_set()` 等，见 `ui_variables.h`），绑定控件会自动同步。若必须直接操作对象，请确认对象非 `NULL` 且处于 GUI 任务上下文。
 - 需要为“调用 C 函数”动作新增函数时：在 TouchUI Studio 事件里填写符合 C 标识符的函数名（`[A-Za-z_][A-Za-z0-9_]*`），在 `ui_user.c/h` 添加实现并重新导出（工程中保存了你的用户代码，重新导出会保留）。
 
+### 8.1 1.1 新增的流程 / 回放 / 通信接入点
+
+- **逻辑流程**（`ui_flows.h`）：流程的“调用 C 函数”节点直接调用 `ui_user.c` 中的 `void Func(void)`；定时/延时节点由 `lv_timer` 驱动，精度取决于 `lv_timer_handler()` 的调用周期（主循环 `HAL_Delay(5)` 时约 5 ms 级误差）。`ui_flows_init()` 已由 `ui_init()` 调用，**不需要**你手动调用。若流程修改变量，会通过 `ui_var_xxx_set()` 自动刷新绑定控件。
+- **表达式 / CSV 回放**（`ui_replay.h`）：`ui_replay.c` 内部有一个 10 ms 的 `lv_timer` 推进 `ui_replay_t`（秒）并按表达式计算，或按 `intervalMs` 回放 CSV 采样点。同样由 `ui_init()` 自动启动，无需额外代码。
+- **通信映射**（`ui_comm.h`）：生成代码**只包含**寄存器映射表、CRC16、Modbus RTU/TCP 请求帧构造与响应解析、`ui_comm_apply_value()`；**不包含** UART/以太网/CAN 驱动，也不会自动发送。你需要在 `ui_user.c` 或自己的任务中完成实际收发，例如：
+
+```c
+/* 示意：在串口接收回调 / 轮询任务中（需在 GUI 任务上下文调用 UI 更新函数） */
+#include "ui_comm.h"
+#include "ui.h"
+
+void my_modbus_poll(uint16_t binding_index)
+{
+    uint8_t frame[16];
+    uint16_t n = ui_comm_build_request(binding_index, frame, sizeof(frame));
+    if(n == 0) return;           /* uart / can 占位或缓冲区不足 */
+
+    /* 1. TODO: 把 frame[0..n) 通过你的 UART/网口发送出去，并接收从站响应到 resp[] */
+
+    uint8_t resp[64] = {0};      /* TODO: 替换为真实收到的字节 */
+    uint16_t len = 0;            /* TODO: 替换为真实长度   */
+    uint16_t raw = 0;
+    char err[64];
+    if(ui_comm_parse_response(binding_index, resp, len, &raw, err, (uint16_t)sizeof(err))) {
+        /* 2. 按映射表的 scale / offset / 有符号规则换算，并调用对应变量的 setter（绑定控件自动同步） */
+        ui_comm_apply_value(binding_index, raw);
+    } else {
+        ui_port_log("modbus parse failed: %s", err);
+    }
+}
+```
+
+  > 上面的 `ui_comm_build_request` / `ui_comm_parse_response` / `ui_comm_apply_value` 签名以你导出包中的 `TouchUI/ui_comm.h` 为准（`binding_index` 即 `ui_comm_bindings[]` 下标，可在 `ui_comm.c` 的映射表中查到时对应变量、连接、从站、功能码与寄存器地址）；示例中的 `resp/len` 为占位，不是真实驱动实现。UART 透传与 CAN 连接在 1.1 中仅在工程/仿真中保留配置占位，`ui_comm_build_request()` 对其返回 0，不生成协议帧代码。
+- **设计令牌**（`ui_theme.h`）：当前主题已在导出时解析为静态色值写入控件样式；`UI_COLOR_PRIMARY / UI_COLOR_DANGER / UI_COLOR_PANEL` 等宏可供 `ui_user.c` 复用。运行时不支持多主题切换，切换主题后需重新导出。
+- **字体缺字**：1.1 起导出时会把 table 单元格文本也纳入字符收集；如控件使用默认字体显示中文或存在动态输入字符，导出面板会给出警告，请导入中文字体或补全字符后重新导出。
+
 ---
 
 ## 9. Keil MDK（µVision）步骤
@@ -384,7 +428,7 @@ void Alarm_Clear(void)
 2. 把 LVGL 8.3.x 源码复制到工程目录（如 `Middlewares\lvgl`），把解压的 `TouchUI\` 复制到工程目录（如 `TouchUI\`）。
 3. 在 Target 的 Project 窗口中建分组并加入源文件（Add Existing Files）：
    - `LVGL`：`lvgl\src\**\*.c`（LVGL 源码子目录下所有 `.c`；**不要**加入 `lvgl\examples`、`lvgl\demos`、`lvgl\tests`、`lvgl\src\extra\libs` 中你未使用的第三方库也可不加入；若加入 `lvgl\src\extra\libs` 需同时提供其依赖，最简单做法是先只加入 `lvgl\src` 下全部 `.c` 且不启用对应 `LV_USE_*` 功能——链接器会按需保留，但编译时间变长）。
-   - `TouchUI`：`TouchUI\ui.c`、`ui_events.c`、`ui_variables.c`、`ui_user.c`、`ui_user_weak.c`
+   - `TouchUI`：`TouchUI\ui.c`、`ui_events.c`、`ui_variables.c`、`ui_user.c`、`ui_user_weak.c`，以及导出包中存在的 `ui_flows.c`、`ui_replay.c`、`ui_comm.c`（按需生成，缺哪个就说明工程没用到对应功能）
    - `TouchUI_Screens`：`TouchUI\screens\*.c`
    - `TouchUI_Fonts`：`TouchUI\fonts\*.c`
    - `TouchUI_Images`：`TouchUI\images\*.c`
@@ -481,6 +525,11 @@ text=536613  data=232  bss=131376  → Flash(text+data)=536,845 B，RAM(data+bss
 - [ ] 所有事件中调用的用户函数均有真实硬件效果（或确认由弱桩空实现，日志打印 `[ui_user_weak] ...` 可读）。
 - [ ] 打开 `lv_mem_monitor()`：观察 `max_used` 是否接近 `total_size`，留足余量（建议峰值 ≤ 70%）。
 - [ ] 长时间运行（≥ 24 小时）无 HardFault、无内存持续增长、无卡死；反复切页/操作后堆使用稳定。
+- [ ] （1.1）若工程使用了 table / calendar / qrcode / roller / list：核对表头与单元格中文不缺字、日历可翻月（左右箭头）、二维码可被真实扫码识别、滚轮选项与选中项正确、列表按钮文字渲染正常。
+- [ ] （1.1）若使用了 Flex / Grid 容器：子控件位置、间距、换行/滚动方向与设计器预览一致（LVGL 8.3 的 Flex 交叉轴对齐由第 3 参 `track_cross_place` 控制，生成代码已按此输出）。
+- [ ] （1.1）若使用了逻辑流程：触发/定时流程按预期执行，验证 `lv_timer` 周期在实机负载下的实际误差，确认不存在无限循环连线（生成代码有 64 层执行深度保护）。
+- [ ] （1.1）若使用了表达式/CSV 回放：`ui_replay_t` 增长与采样节奏正确，长时间回放不累积内存。
+- [ ] （1.1）若使用了通信配置：在 `ui_user.c` 中接入你的串口/网口收发后，用 `ui_comm_build_request()` / `ui_comm_parse_response()` / `ui_comm_apply_value()` 验证真实从站响应；UART/CAN 仅有配置占位，需自行实现协议。
 - [ ] 验证触摸抬起/长时间按下/快速点击不会误触发或卡在按下状态。
 - [ ] 串口日志无 LVGL 断言/告警（调试期建议 `LV_USE_LOG 1` 且注册日志输出）。
 
@@ -509,6 +558,6 @@ text=536613  data=232  bss=131376  → Flash(text+data)=536,845 B，RAM(data+bss
 
 ## 14. 验证范围声明
 
-- 已完成（PC 上真实执行）：用真实 LVGL 8.3.11 源码 + GCC 编译导出示例并在宿主机运行 93 项断言；用 `arm-none-eabi-gcc` 以 Cortex-M4 参数交叉编译全部 LVGL 与生成代码、链接 ELF，确认关键符号存在、无未定义符号并统计体积。详见 [测试报告.md](测试报告.md)。
-- 未完成、必须由你在实机上完成并验证：LCD 控制器/总线初始化、显示刷写与时序、触摸芯片读取与校准、背光、SysTick/FreeRTOS 节拍集成、用户硬件函数（电机/报警/参数存储）的真实行为、实际 Flash/RAM 与帧率。
+- 已完成（PC 上真实执行）：用真实 LVGL 8.3.11 源码 + GCC 编译导出示例并在宿主机运行 93 项断言；用 1.1 专用验证工程（`exports/v11-export.zip`，含新控件 / Flex+Grid / 设计令牌 / 逻辑流程 / 表达式与 CSV 回放 / Modbus 通信映射）在真实 LVGL 8.3.11 上运行 116 项断言；3 个内置模板的导出代码在真实 LVGL 头文件下通过 `-fsyntax-only -Wall` 语法检查；用 `arm-none-eabi-gcc` 以 Cortex-M4 参数交叉编译示例的全部 LVGL 与生成代码、链接 ELF，确认关键符号存在、无未定义符号并统计体积。详见 [测试报告.md](测试报告.md)。
+- 未完成、必须由你在实机上完成并验证：LCD 控制器/总线初始化、显示刷写与时序、触摸芯片读取与校准、背光、SysTick/FreeRTOS 节拍集成、用户硬件函数（电机/报警/参数存储）的真实行为、新控件（表格/日历/二维码/滚轮/列表）与自动布局的实机渲染效果、逻辑流程在实机负载下的定时精度、通信映射与真实串口/网口/CAN 驱动的联调、实际 Flash/RAM 与帧率。
 - 本仓库不包含任何厂商 LCD/触摸驱动代码，也没有对正点原子 4.3 寸模块的控制器型号做假设或内置初始化序列；请以你手中模块的厂商例程为准实现 `port/` 下的接口。

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   Boxes, FilePlus, FolderOpen, Save, Undo2, Redo2, Play, Download, Sun, Moon, PanelLeft, PanelRight,
-  Settings, History, Keyboard, Info, Code2, ChevronDown,
+  Settings, History, Keyboard, Info, Code2, ChevronDown, Workflow, Palette, Cable, Sparkles, Library,
 } from 'lucide-react';
 import { useEditor } from '../store/editorStore';
 import { saveProjectFile, saveProjectAsFile } from '../core/fileOps';
@@ -73,6 +73,7 @@ export default function TopBar({ onOpenFile }: { onOpenFile: () => void }) {
       label: '文件',
       items: [
         { label: '新建工程…', shortcut: 'Ctrl+N', icon: <FilePlus size={14} />, onClick: () => st().openModal('newproject'), testId: 'menu-new' },
+        { label: '从模板库新建…', icon: <Library size={14} />, onClick: () => st().openModal('templates'), testId: 'menu-templates' },
         { label: '打开工程…', shortcut: 'Ctrl+O', icon: <FolderOpen size={14} />, onClick: onOpenFile, testId: 'menu-open' },
         { sep: true },
         { label: '保存工程（下载 JSON）', shortcut: 'Ctrl+S', icon: <Save size={14} />, onClick: () => saveProjectFile(), testId: 'menu-save' },
@@ -130,6 +131,11 @@ export default function TopBar({ onOpenFile }: { onOpenFile: () => void }) {
         { label: '变量管理', icon: <Boxes size={14} />, onClick: () => { st().setLeftTab('variables'); if (!st().leftVisible) st().toggleLeftPanel(); } },
         { label: '素材管理', onClick: () => { st().setLeftTab('assets'); if (!st().leftVisible) st().toggleLeftPanel(); } },
         { label: '页面管理', onClick: () => { st().setLeftTab('pages'); if (!st().leftVisible) st().toggleLeftPanel(); } },
+        { sep: true },
+        { label: '逻辑流程（节点画布）…', icon: <Workflow size={14} />, onClick: () => st().openModal('flows'), testId: 'menu-flows' },
+        { label: '主题与设计令牌…', icon: <Palette size={14} />, onClick: () => st().openModal('themes'), testId: 'menu-themes' },
+        { label: '通信配置（Modbus / UART / CAN）…', icon: <Cable size={14} />, onClick: () => st().openModal('comm'), testId: 'menu-comm' },
+        { label: 'AI 助手（自带 API Key）…', icon: <Sparkles size={14} />, onClick: () => st().openModal('ai'), testId: 'menu-ai' },
         { sep: true },
         { label: '屏幕与输出设置…', icon: <Settings size={14} />, onClick: () => st().openModal('screen') },
         { label: '用户 C 代码…', onClick: () => st().openModal('usercode') },

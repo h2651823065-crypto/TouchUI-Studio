@@ -6,6 +6,8 @@
 - `v1.0.0`：附注标签（annotated tag），指向首个稳定版；标签一旦推送不应移动或删除。
 - `develop`：日常开发集成分支。优化与新功能先进入 `develop`，稳定后再合并到 `main` 并打新标签（`v1.1.0`、`v2.0.0` 等）。
 
+> **当前状态（1.1.0 开发中）**：`main` 仍停在 `v1.0.0`（不动）；1.1.0 的全部改动（20 种控件、Flex/Grid 自动布局、设计令牌主题、逻辑流程节点画布、Modbus 通信映射层、CSV 回放与表达式脚本、内置模板库、AI 助手）提交在 `develop` 分支，版本号已是 `1.1.0`，但**尚未合并到 `main`、也未打 `v1.1.0` 标签**。确认验收后按第 2 节流程合并并打标签即可。
+
 ## 1. 日常开发（新功能 / 优化）
 
 ```bash
@@ -75,4 +77,4 @@ git push origin v1.0.0
 
 - **纳入版本管理**：`src/`、`electron/`、`scripts/`、`docs/`、`screenshots/`、`public/`、`index.html`、配置文件、`package.json` / `package-lock.json`、`vendor/lvgl-8.3.11` 的根头文件与 `src/`、`vendor/fonts/`。
 - **不纳入版本管理**（见根目录 `.gitignore`，可随时重新生成）：`node_modules/`、`dist/`、`release/`、`exports/`、`userdata/`、`*.tsbuildinfo`、日志、`vendor/lvgl-8.3.11.tar.gz` 以及 LVGL 的 `demos/examples/docs/tests/env_support/scripts`（验证脚本只编译 `vendor/lvgl-8.3.11/src`）。
-- 克隆仓库后：`npm install` → `npm run test` → `npm run verify:e2e`（生成导出 ZIP 与 E2E 工程文件）→ `npm run verify:lvgl` → `npm run verify:arm` → `npm run verify:electron`（需先执行 `npm run electron:build` 生成 `release/win-unpacked`）。
+- 克隆仓库后：`npm install` → `npm run test`（会写出 `exports/v11-export.zip` 与 `exports/templates/*.zip`）→ `npm run verify:e2e`（生成示例导出 ZIP 与 E2E 工程文件）→ `npm run verify:lvgl`（示例 93 项 + 1.1 夹具 116 项 + 3 个模板语法检查，共 5 步）→ `npm run verify:arm` → `npm run electron:build`（生成 `release/win-unpacked`，1.1.0 产物为 `release/TouchUI Studio-Setup-1.1.0.exe`）→ `npm run verify:electron`。以上全部可一条 `npm run verify:all` 串行完成。

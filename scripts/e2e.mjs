@@ -112,6 +112,14 @@ async function main() {
   const widgetCount = () => statusNum(/当前：.*?（(\d+)\s*控件）/);
   const pageCount = () => statusNum(/页面\s*(\d+)/);
   const selectedCount = () => statusNum(/已选\s*(\d+)/);
+  // 点击列表行左侧名称区域（避开右侧悬浮的操作按钮，避免 pointer 拦截）
+  const clickRow = async (selector) => {
+    const loc = page.locator(selector).first();
+    await loc.scrollIntoViewIfNeeded();
+    const b = await loc.boundingBox();
+    if (!b) throw new Error(`行元素不可见：${selector}`);
+    await page.mouse.click(b.x + Math.min(50, b.width * 0.3), b.y + b.height / 2);
+  };
 
   try {
     section('1. 加载与主题');
@@ -322,7 +330,7 @@ async function main() {
     check(/11\s*变量/.test(statsText) && /11\s*字体/.test(statsText) && /1\s*图片/.test(statsText), '导出统计：11 变量 / 11 字体 / 1 图片');
     check((await page.locator('[data-testid="export-warnings"]').count()) === 0, '示例工程导出无校验错误或警告');
     const tree = await page.locator('[data-testid="export-tree"]').innerText();
-    for (const f of ['ui.c', 'ui_events.c', 'ui_variables.c', 'ui_user.c', 'ui_user_weak.c', 'screens/', 'fonts/', 'port/', 'README.md']) {
+    for (const f of ['ui.c', 'ui_events.c', 'ui_variables.c', 'ui_user.c', 'ui_user_weak.c', 'ui_theme.h', 'screens/', 'fonts/', 'port/', 'README.md']) {
       check(tree.includes(f), `导出目录树包含 ${f}`);
     }
     await page.selectOption('[data-testid="export-file-select"]', 'TouchUI/ui_variables.c');
@@ -338,7 +346,7 @@ async function main() {
     check(zipBuf.length > 100000 && download.suggestedFilename().endsWith('.zip'), '下载导出 ZIP 到 exports/example-export.zip', `${zipBuf.length} bytes`);
     const zip = await JSZip.loadAsync(zipBuf);
     const zipNames = Object.keys(zip.files).filter((n) => !zip.files[n].dir);
-    check(zipNames.length === 30, '导出 ZIP 含 30 个文件', String(zipNames.length));
+    check(zipNames.length === 31, '导出 ZIP 含 31 个文件（1.1 新增 ui_theme.h 等）', String(zipNames.length));
     for (const required of ['TouchUI/ui.c', 'TouchUI/ui.h', 'TouchUI/ui_variables.c', 'TouchUI/screens/screen_p1.c', 'TouchUI/port/lv_conf.example.h', 'TouchUI/README.md']) {
       check(zipNames.includes(required), `ZIP 含 ${required}`);
     }
@@ -387,6 +395,274 @@ async function main() {
     check(userC.includes('void ui_user_init(void)'), '用户 C 代码弹窗载入默认 ui_user.c');
     await page.click('[data-testid="modal-close"]');
     await page.waitForSelector('[data-testid="modal-usercode"]', { state: 'detached' });
+
+
+    section('10. 1.1 新功能：模板库 / 主题令牌 / 通信配置 / 流程画布 / 新控件 / AI 助手');
+    // ---- 10.1 内置模板库 ----
+    await page.click('[data-testid="menu-file"]');
+    await page.click('[data-testid="menu-templates"]');
+    await page.waitForSelector('[data-testid="modal-templates"]');
+    check((await page.locator('[data-testid^="template-card-"]').count()) === 3, '内置模板库显示 3 个模板');
+    await page.click('[data-testid="template-card-oven"]');
+    await page.click('[data-testid="template-apply"]');
+    await page.waitForSelector('[data-testid="modal-templates"]', { state: 'detached' });
+    await page.waitForTimeout(400);
+    const stTpl = await statusText();
+    check(/页面 2/.test(stTpl) && /恒温箱监控（25 控件）/.test(stTpl) && /变量 9/.test(stTpl), '应用恒温箱模板：2 页 / 25 控件 / 9 变量', stTpl.replace(/\n/g, ' | ').slice(0, 160));
+
+    // ---- 10.2 新控件属性 / 自动布局属性 ----
+    await page.click('[data-testid="tab-layers"]');
+    await clickRow('[data-testid="layer-tpl_oven_qr"]');
+    check((await page.inputValue('[data-testid="qrcode-text"]')).includes('oven'), '选中二维码控件显示内容属性');
+    await clickRow('[data-testid="layer-tpl_oven_roller_mode"]');
+    const opts0 = await page.inputValue('[data-testid="options-editor"]');
+    check(opts0.includes('AUTO') && opts0.includes('JOG'), '选中滚轮控件显示选项编辑', opts0.replace(/\n/g, '/'));
+    await page.fill('[data-testid="options-editor"]', 'LOW\nMID\nHIGH');
+    await page.waitForTimeout(150);
+    check((await page.inputValue('[data-testid="options-editor"]')) === 'LOW\nMID\nHIGH', '修改滚轮选项生效');
+    await clickRow('[data-testid="layer-tpl_oven_top"]');
+    check((await page.inputValue('[data-testid="layout-type"]')) === 'flex' && (await page.inputValue('[data-testid="layout-direction"]')) === 'row', '选中顶栏面板显示 Flex 布局设置');
+    await clickRow('[data-testid="layer-tpl_oven_title"]');
+    check((await page.inputValue('[data-testid="widget-parent"]')) === 'tpl_oven_top', '子控件显示布局归属父容器');
+    await page.click('[data-testid="tab-pages"]');
+    await clickRow('[data-testid="page-item-1"]');
+    await page.waitForTimeout(200);
+    await page.click('[data-testid="tab-layers"]');
+    await clickRow('[data-testid="layer-tpl_oven_set_table"]');
+    const tblText = await page.inputValue('[data-testid="table-data-editor"]');
+    check(tblText.trim().length > 0, '选中表格控件显示单元格数据编辑');
+    await clickRow('[data-testid="layer-tpl_oven_set_cal"]');
+    check((await page.inputValue('[data-testid="calendar-date"]')) === '2026-12-21', '选中日历控件显示日期属性');
+    await page.click('[data-testid="tab-pages"]');
+    await clickRow('[data-testid="page-item-0"]');
+    await page.waitForTimeout(150);
+
+    // ---- 10.3 主题与设计令牌 + 导出 ui_theme.h ----
+    await page.click('[data-testid="menu-tools"]');
+    await page.click('[data-testid="menu-themes"]');
+    await page.waitForSelector('[data-testid="modal-themes"]');
+    check((await page.locator('[data-testid^="theme-item-"]').count()) === 3, '主题列表显示 3 个内置主题');
+    await page.click('[data-testid="theme-item-light-workshop"]');
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="theme-name"]')?.value === '浅色车间',
+      null,
+      { timeout: 5000 },
+    ).catch(() => {});
+    check((await page.inputValue('[data-testid="theme-name"]')) === '浅色车间', '切换到浅色车间主题');
+    await page.fill('[data-testid="theme-hex-primary"]', '#112233');
+    await page.press('[data-testid="theme-hex-primary"]', 'Enter');
+    await page.waitForTimeout(150);
+    check((await page.inputValue('[data-testid="theme-hex-primary"]')) === '#112233', '修改设计令牌 primary 为 #112233');
+    await page.click('[data-testid="modal-close"]');
+    await page.waitForSelector('[data-testid="modal-themes"]', { state: 'detached' });
+    await page.click('[data-testid="tb-export"]');
+    await page.waitForSelector('[data-testid="modal-export"]');
+    await page.waitForSelector('[data-testid="export-success"]', { timeout: 120000 });
+    check((await page.locator('[data-testid="export-warnings"]').count()) === 0, '恒温箱模板（含流程/通信/令牌）导出无校验错误或警告');
+    await page.selectOption('[data-testid="export-file-select"]', 'TouchUI/ui_theme.h');
+    const themeC = await page.inputValue('[data-testid="export-file-preview"]');
+    check(themeC.includes('UI_COLOR_PRIMARY 0x112233') && themeC.includes('UI_THEME_NAME "浅色车间"'), '导出 ui_theme.h 使用修改后的主题与令牌色值');
+    await page.selectOption('[data-testid="export-file-select"]', 'TouchUI/ui_flows.c');
+    const flowsC = await page.inputValue('[data-testid="export-file-preview"]');
+    check(flowsC.includes('ui_flow_f1_n1_trigger') && flowsC.includes('lv_timer_create'), '导出 ui_flows.c 包含流程节点函数与定时器');
+    await page.click('[data-testid="modal-close"]');
+    await page.waitForSelector('[data-testid="modal-export"]', { state: 'detached' });
+
+    // ---- 10.4 通信配置 ----
+    await page.click('[data-testid="menu-tools"]');
+    await page.click('[data-testid="menu-comm"]');
+    await page.waitForSelector('[data-testid="modal-comm"]');
+    check((await page.locator('[data-testid^="comm-item-"]').count()) === 1, '恒温箱模板含 1 个 Modbus RTU 连接');
+    await page.click('[data-testid="comm-add-modbus_tcp"]');
+    await page.waitForTimeout(200);
+    check((await page.locator('[data-testid^="comm-item-"]').count()) === 2, '添加 Modbus TCP 连接后共 2 个连接');
+    const lastName = page.locator('[data-testid="comm-name"]').last();
+    await lastName.fill('E2E TCP PLC');
+    await page.locator('[data-testid="comm-host"]').last().fill('10.1.2.3');
+    await page.locator('[data-testid="comm-slave"]').last().fill('9');
+    await page.locator('[data-testid="comm-slave"]').last().blur();
+    await page.waitForTimeout(200);
+    check((await page.locator('[data-testid="comm-name"]').last().inputValue()) === 'E2E TCP PLC' && (await page.locator('[data-testid="comm-host"]').last().inputValue()) === '10.1.2.3' && (await page.locator('[data-testid="comm-slave"]').last().inputValue()) === '9', '修改新连接名称、主机地址与从站地址生效');
+    await page.click('[data-testid="modal-close"]');
+    await page.waitForSelector('[data-testid="modal-comm"]', { state: 'detached' });
+
+    // ---- 10.5 逻辑流程节点画布 ----
+    await page.click('[data-testid="menu-tools"]');
+    await page.click('[data-testid="menu-flows"]');
+    await page.waitForSelector('[data-testid="modal-flows"]');
+    check((await page.locator('[data-testid="flow-select"] option').count()) === 2, '恒温箱模板含 2 个流程');
+    await page.click('[data-testid="flow-new"]');
+    await page.waitForTimeout(200);
+    check((await page.locator('[data-testid="flow-select"] option').count()) === 3, '新建流程后共 3 个流程');
+    await page.click('[data-testid="flow-add-trigger"]');
+    await page.waitForTimeout(150);
+    check((await page.locator('[data-testid="flow-inspector"]').count()) === 1, '添加触发节点并显示属性面板');
+    await page.selectOption('[data-testid="flow-cfg-widget"]', 'tpl_oven_btn_set');
+    await page.waitForTimeout(120);
+    const nodeIds = await page.locator('[data-testid^="flow-node-"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')));
+    const node1 = nodeIds[0].replace('flow-node-', '');
+    await page.click('[data-testid="flow-add-set_var"]');
+    await page.waitForTimeout(150);
+    await page.selectOption('[data-testid="flow-cfg-variable"]', { index: 1 });
+    await page.fill('[data-testid="flow-cfg-value"]', 'true');
+    await page.waitForTimeout(120);
+    const nodeIds2 = await page.locator('[data-testid^="flow-node-"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-testid')));
+    const node2 = nodeIds2[1].replace('flow-node-', '');
+    const portBox = await page.locator(`[data-testid="flow-port-${node1}-out"]`).boundingBox();
+    const node2Box = await page.locator(`[data-testid="flow-node-${node2}"]`).boundingBox();
+    check(!!portBox && !!node2Box, '流程节点与输出端口可见');
+    await page.mouse.move(portBox.x + portBox.width / 2, portBox.y + portBox.height / 2);
+    await page.mouse.down();
+    await page.waitForTimeout(80);
+    await page.mouse.move(node2Box.x + node2Box.width / 2, node2Box.y + node2Box.height / 2, { steps: 8 });
+    await page.waitForTimeout(80);
+    await page.mouse.up();
+    await page.waitForTimeout(250);
+    check((await page.locator('[data-testid^="flow-edge-"]').count()) === 1, '拖动端口到目标节点完成连线');
+    await page.fill('[data-testid="flow-name"]', 'E2E 流程');
+    await page.press('[data-testid="flow-name"]', 'Enter');
+    await page.waitForTimeout(150);
+    check((await page.locator('[data-testid="flow-select"] option', { hasText: 'E2E 流程' }).count()) === 1, '重命名流程生效');
+    await page.click(`[data-testid="flow-node-${node2}"]`);
+    await page.waitForTimeout(120);
+    await page.click('[data-testid="flow-node-delete"]');
+    await page.waitForTimeout(150);
+    check((await page.locator('[data-testid^="flow-node-"]').count()) === 1 && (await page.locator('[data-testid^="flow-edge-"]').count()) === 0, '删除节点同时清理相连的连线');
+    await page.click('[data-testid="flow-delete"]');
+    await page.waitForTimeout(150);
+    check((await page.locator('[data-testid="flow-select"] option').count()) === 2, '删除新建流程后恢复 2 个流程');
+    await page.click('[data-testid="modal-close"]');
+    await page.waitForSelector('[data-testid="modal-flows"]', { state: 'detached' });
+
+    // ---- 10.6 变量回放与通信映射编辑 ----
+    await page.click('[data-testid="tab-variables"]');
+    await page.waitForTimeout(150);
+    check((await page.locator('[data-testid="var-card-temp"]').count()) === 1, '变量面板显示模板变量 temp');
+    await page.selectOption('[data-testid="sim-mode-temp"]', 'expr');
+    await page.waitForSelector('[data-testid="expr-script-temp"]');
+    await page.fill('[data-testid="expr-script-temp"]', '10 + 5 * sin(t)');
+    await page.waitForTimeout(150);
+    check((await page.locator('[data-testid="var-card-temp"]').innerText()).includes('表达式') && !(await page.locator('[data-testid="var-card-temp"]').innerText()).includes('⚠'), '变量表达式脚本编辑通过校验');
+    await page.selectOption('[data-testid="sim-mode-humidity"]', 'csv');
+    await page.waitForSelector('[data-testid="csv-editor-humidity"]');
+    await page.fill('[data-testid="csv-editor-humidity"]', '1\n2\n3');
+    await page.locator('[data-testid="csv-editor-humidity"]').blur();
+    await page.waitForTimeout(200);
+    check((await page.locator('[data-testid="var-card-humidity"]').innerText()).includes('3 个采样点'), 'CSV 回放编辑解析出 3 个采样点');
+    check((await page.locator('[data-testid="comm-editor-temp"]').textContent()).includes('温控器 Modbus RTU'), '变量卡片显示通信寄存器映射');
+
+    // ---- 10.7 实时预览：新控件 / 流程调试 / 通信调试 ----
+    await page.click('[data-testid="tb-run"]');
+    await page.waitForSelector('[data-testid="preview-overlay"]');
+    await page.waitForSelector('[data-testid="preview-stage"]');
+    await page.waitForTimeout(500);
+    check((await page.locator('[data-testid="preview-stage"]').getAttribute('data-page-name')) === '恒温箱监控', '预览进入恒温箱监控页');
+    check((await page.locator('[data-testid="pv-qrcode"]').count()) === 1, '预览渲染二维码画布');
+    check((await page.locator('[data-testid="pv-list-item-0"]').innerText()) === 'PROFILE RUN', '预览渲染列表控件');
+    check((await page.locator('[data-testid="pv-roller-opt-0"]').innerText()) === 'LOW', '预览滚轮使用修改后的选项');
+    await page.waitForTimeout(1200);
+    await page.click('[data-testid="debug-tab-flows"]');
+    await page.waitForTimeout(200);
+    const simFlows = await page.locator('[data-testid="sim-flows"]').innerText();
+    check(simFlows.includes('超温联锁') && simFlows.includes('运行计时') && /执行 [1-9]\d* 次/.test(simFlows), '预览流程调试面板显示流程与执行次数', simFlows.replace(/\n/g, ' ').slice(0, 140));
+    await page.click('[data-testid="debug-tab-comm"]');
+    await page.waitForTimeout(200);
+    const simComm = await page.locator('[data-testid="sim-comm"]').innerText();
+    check(simComm.includes('温控器 Modbus RTU') && simComm.includes('E2E TCP PLC'), '预览通信面板显示连接与请求帧预览', simComm.replace(/\n/g, ' ').slice(0, 140));
+    await page.locator('[data-widget-id="tpl_oven_btn_set"]').click();
+    await page.waitForTimeout(400);
+    check((await page.locator('[data-testid="preview-stage"]').getAttribute('data-page-name')) === '运行设置', '点击 SETTINGS 跳转到运行设置页');
+    check((await page.locator('[data-testid="pv-cal-day-21"]').count()) === 1, '预览渲染日历控件日期格');
+    check((await page.locator('[data-testid="pv-table-0-0"]').count()) === 1, '预览渲染表格控件单元格');
+    await page.click('[data-testid="sim-exit"]');
+    await page.waitForSelector('[data-testid="preview-overlay"]', { state: 'detached' });
+
+    // ---- 10.8 AI 助手（使用本地 mock 接口验证完整链路，不访问外网） ----
+    const mockBase = BASE_URL.replace(/\/+$/, '') + '/mock-ai/v1';
+    const aiUserC = '#include "ui_user.h"\n#include "ui.h"\n#include "port/ui_port.h"\n\nvoid ui_user_init(void)\n{\n    /* AI generated user init */\n    ui_port_log("ai user init ok");\n}\n';
+    const aiUserH = '#ifndef UI_USER_H\n#define UI_USER_H\n#include <stdint.h>\n#include <stdbool.h>\n\nvoid ui_user_init(void);\n\n#endif\n';
+    const aiProject = {
+      name: 'AI 生成工程',
+      screen: { preset: '800x480', baseWidth: 800, baseHeight: 480, orientation: 'landscape', colorFormat: 'RGB565' },
+      startPageId: 'ai_p1',
+      pages: [{
+        id: 'ai_p1', name: 'AI 主页', background: '@page',
+        widgets: [{ id: 'ai_lbl', type: 'label', name: 'AI 标签', x: 20, y: 20, w: 200, h: 30, text: 'AI OK', color: '#e6eef9', fontSize: 18 }],
+      }],
+      variables: [],
+    };
+    const aiCalls = [];
+    await page.route('**/mock-ai/v1/chat/completions', async (route) => {
+      const body = JSON.parse(route.request().postData() || '{}');
+      aiCalls.push(body);
+      const sys = (body.messages && body.messages[0] && body.messages[0].content) || '';
+      let content;
+      if (sys.includes('connectivity test')) content = 'OK';
+      else if (sys.includes('ui_user.c / ui_user.h')) content = JSON.stringify({ c: aiUserC, h: aiUserH });
+      else if (sys.includes('工程诊断助手')) content = '校验解释：当前工程没有错误，可继续导出。';
+      else content = JSON.stringify(aiProject);
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ model: 'mock-model', choices: [{ message: { content } }], usage: { total_tokens: 321 } }),
+      });
+    });
+    await page.click('[data-testid="menu-tools"]');
+    await page.click('[data-testid="menu-ai"]');
+    await page.waitForSelector('[data-testid="modal-ai"]');
+    await page.click('[data-testid="ai-test"]');
+    await page.waitForTimeout(200);
+    check((await page.locator('[data-testid="ai-notice"]').innerText()).includes('请先填写'), '未配置 API Key 时 AI 功能给出明确提示');
+    await page.fill('[data-testid="ai-base-url"]', mockBase);
+    await page.fill('[data-testid="ai-model"]', 'mock-model');
+    await page.fill('[data-testid="ai-api-key"]', 'sk-e2e-secret-key');
+    await page.click('[data-testid="ai-save"]');
+    await page.waitForTimeout(150);
+    check((await page.locator('[data-testid="ai-notice"]').innerText()).includes('配置已保存'), '保存 AI 配置到本机浏览器');
+    const lsCfg = await page.evaluate(() => localStorage.getItem('touchui.ai.v1'));
+    check(!!lsCfg && lsCfg.includes('mock-model') && lsCfg.includes('sk-e2e-secret-key'), 'API 配置保存在 localStorage touchui.ai.v1');
+    await page.click('[data-testid="ai-clear"]');
+    await page.waitForTimeout(150);
+    check((await page.evaluate(() => localStorage.getItem('touchui.ai.v1'))) === null, '清除 Key 后 localStorage 配置被移除');
+    await page.fill('[data-testid="ai-api-key"]', 'sk-e2e-secret-key');
+    await page.click('[data-testid="ai-save"]');
+    await page.waitForTimeout(150);
+    await page.click('[data-testid="ai-test"]');
+    await page.waitForSelector('[data-testid="ai-notice"]:has-text("连接成功")', { timeout: 10000 });
+    check((await page.locator('[data-testid="ai-notice"]').innerText()).includes('mock-model'), '测试连接调用 mock 接口并显示模型与耗时');
+    await page.click('[data-testid="ai-tab-usercode"]');
+    await page.click('[data-testid="ai-usercode-generate"]');
+    await page.waitForSelector('[data-testid="ai-usercode-result"]', { timeout: 10000 });
+    check((await page.inputValue('[data-testid="ai-usercode-preview"]')).includes('AI generated user init'), 'AI 生成 ui_user.c 草稿并可预览');
+    await page.click('[data-testid="ai-usercode-apply"]');
+    await page.waitForTimeout(200);
+    await page.click('[data-testid="ai-tab-explain"]');
+    await page.click('[data-testid="ai-explain"]');
+    await page.waitForSelector('[data-testid="ai-explain-text"]', { timeout: 10000 });
+    check((await page.inputValue('[data-testid="ai-explain-text"]')).includes('校验解释'), 'AI 解释工程校验问题输出说明');
+    await page.click('[data-testid="ai-tab-project"]');
+    await page.fill('[data-testid="ai-instruction"]', '生成一个最小工程');
+    await page.click('[data-testid="ai-generate"]');
+    await page.waitForSelector('[data-testid="ai-project-result"]', { timeout: 10000 });
+    const aiResultText = await page.locator('[data-testid="ai-project-result"]').innerText();
+    check(/页面 2 → 1/.test(aiResultText) && /控件 \d+ → 1/.test(aiResultText), 'AI 返回工程经校验后显示待应用摘要', aiResultText.replace(/\n/g, ' ').slice(0, 140));
+    await page.click('[data-testid="ai-apply"]');
+    await page.waitForSelector('[data-testid="modal-ai"]', { state: 'detached' });
+    await page.waitForTimeout(350);
+    check((await page.inputValue('[data-testid="project-name"]')) === 'AI 生成工程' && (await pageCount()) === 1 && (await widgetCount()) === 1, '应用 AI 工程后替换当前工程（1 页 / 1 控件）');
+    check(aiCalls.length === 4, 'AI 请求共发起 4 次（连接测试 / 用户代码 / 解释 / 工程生成）', String(aiCalls.length));
+    const [aiDl] = await Promise.all([
+      page.waitForEvent('download'),
+      page.click('[data-testid="tb-save"]'),
+    ]);
+    const AI_SAVED = path.join(ROOT, 'exports', 'e2e-ai-project.touchui.json');
+    await aiDl.saveAs(AI_SAVED);
+    const aiSavedRaw = fs.readFileSync(AI_SAVED, 'utf8');
+    const aiSavedObj = JSON.parse(aiSavedRaw);
+    check(aiSavedObj.name === 'AI 生成工程' && aiSavedObj.pages.length === 1, '保存 AI 应用的工程 JSON 内容正确');
+    check(aiSavedObj.userCode && aiSavedObj.userCode.c.includes('AI generated user init'), 'AI 生成的 ui_user.c 已写入工程 userCode');
+    check(!aiSavedRaw.includes('sk-e2e-secret-key') && !aiSavedRaw.includes(mockBase), '保存的工程 JSON 不包含 API Key 与接口地址');
+    await page.unroute('**/mock-ai/v1/chat/completions');
 
     check(consoleErrors.length === 0, '浏览器控制台无错误', consoleErrors.join(' | ').slice(0, 300));
     check(pageErrors.length === 0, '页面无未捕获异常', pageErrors.join(' | ').slice(0, 300));

@@ -12,17 +12,54 @@ function targetTextObject(wg: WidgetGen, local: string): string {
   return local;
 }
 
-function genSetText(a: Extract<Action, { type: 'set_text' }>, ctx: GenContext): string[] {
-  const { ptr, wg } = targetExpr(ctx, a.targetId);
+/** 生成“把指定控件文字设为 text”的 C 语句（供事件动作与流程 set_text 节点共用） */
+export function genSetTextForWidget(ctx: GenContext, targetId: string, text: string): string[] {
+  const { ptr, wg } = targetExpr(ctx, targetId);
   if (!wg) return [`/* 目标控件不存在，跳过 set_text */`];
   const t = wg.widget.type;
   if (t === 'button' && wg.labelCName) {
-    return [`if(${wg.labelCName} != NULL) { lv_label_set_text(${wg.labelCName}, ${cString(a.text)}); }`];
+    return [`if(${wg.labelCName} != NULL) { lv_label_set_text(${wg.labelCName}, ${cString(text)}); }`];
   }
-  if (t === 'label' || t === 'value') return [`if(${ptr} != NULL) { lv_label_set_text(${ptr}, ${cString(a.text)}); }`];
-  if (t === 'checkbox') return [`if(${ptr} != NULL) { lv_checkbox_set_text(${ptr}, ${cString(a.text)}); }`];
-  if (t === 'textarea') return [`if(${ptr} != NULL) { lv_textarea_set_text(${ptr}, ${cString(a.text)}); }`];
+  if (t === 'label' || t === 'value') return [`if(${ptr} != NULL) { lv_label_set_text(${ptr}, ${cString(text)}); }`];
+  if (t === 'checkbox') return [`if(${ptr} != NULL) { lv_checkbox_set_text(${ptr}, ${cString(text)}); }`];
+  if (t === 'textarea') return [`if(${ptr} != NULL) { lv_textarea_set_text(${ptr}, ${cString(text)}); }`];
+  if (t === 'table') return [`if(${ptr} != NULL) { lv_table_set_cell_value(${ptr}, 0, 0, ${cString(text)}); }`];
+  if (t === 'calendar') {
+    const m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(text.trim());
+    if (m) {
+      const y = Number(m[1]);
+      const mo = Math.max(1, Math.min(12, Number(m[2])));
+      const d = Math.max(1, Math.min(31, Number(m[3])));
+      return [`if(${ptr} != NULL) { lv_calendar_set_showed_date(${ptr}, ${y}, ${mo}); lv_calendar_set_today_date(${ptr}, ${y}, ${mo}, ${d}); }`];
+    }
+    return [`/* set_text 目标为日历，但文字 "${text.replace(/\n/g, ' ')}" 不是 YYYY-MM-DD 日期，已跳过 */`];
+  }
+  if (t === 'roller') {
+    const opts = wg.widget.options ?? [];
+    const n = Number(text.trim());
+    const matchIdx = opts.findIndex((o) => o === text);
+    const idx = Number.isFinite(n) && text.trim() !== '' ? Math.round(n) : matchIdx;
+    if (idx >= 0 && opts.length > 0) {
+      const clamped = Math.max(0, Math.min(opts.length - 1, idx));
+      return [`if(${ptr} != NULL) { lv_roller_set_selected(${ptr}, ${clamped}, LV_ANIM_OFF); }`];
+    }
+    return [`/* set_text 目标为滚轮：文字既不是序号也不是选项文本，已跳过 */`];
+  }
+  if (t === 'list') {
+    const items = wg.widget.options ?? [];
+    const matchIdx = items.findIndex((o) => o === text);
+    if (matchIdx >= 0) {
+      return [
+        `if(${ptr} != NULL) { lv_obj_t * b = lv_obj_get_child(${ptr}, ${matchIdx}); if(b != NULL) { lv_obj_send_event(b, LV_EVENT_CLICKED, NULL); } }`,
+      ];
+    }
+    return [`/* set_text 目标为列表：未找到文本匹配的列表项，已跳过 */`];
+  }
   return [`/* set_text 不支持目标类型 ${t}，已跳过 */`];
+}
+
+function genSetText(a: Extract<Action, { type: 'set_text' }>, ctx: GenContext): string[] {
+  return genSetTextForWidget(ctx, a.targetId, a.text);
 }
 
 function genSetColor(a: Extract<Action, { type: 'set_color' }>, ctx: GenContext): string[] {
@@ -124,6 +161,15 @@ export function collectCalledFunctions(ctx: GenContext): string[] {
   for (const page of ctx.project.pages) for (const w of page.widgets) for (const ev of w.events) for (const a of ev.actions) {
     if (a.type === 'call_c' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(a.functionName)) set.add(a.functionName);
   }
+  // 逻辑流程中的「调用 C 函数」节点同样需要用户实现（或弱符号空桩）
+  for (const fg of ctx.flows) {
+    if (!fg.flow.enabled) continue;
+    for (const node of fg.flow.nodes) {
+      if (node.type !== 'call_c') continue;
+      const fn = node.config.functionName ?? '';
+      if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(fn)) set.add(fn);
+    }
+  }
   return Array.from(set).sort();
 }
 
@@ -162,8 +208,21 @@ export function generateEventsC(ctx: GenContext): string {
       if (!id) continue;
       const lines: string[] = [];
       for (const a of ev.actions) lines.push(...genAction(a, ctx));
+      const flowFns = ctx.flowStartByTrigger.get(`${wg.widget.id}:${ev.trigger}`) ?? [];
+      for (const fn of flowFns) lines.push(`${fn}(); /* 触发逻辑流程 */`);
       cases.push(`    case ${id}: /* ${wg.widget.name} · ${ev.trigger} */
 ${lines.map((l) => '        ' + l).join('\n')}
+        break;`);
+    }
+  }
+  // 仅由逻辑流程触发的事件（控件没有显式配置该事件）
+  for (const [wid, list] of ctx.flowEventBindings) {
+    const wg = ctx.widgetById.get(wid);
+    if (!wg) continue;
+    for (const fe of list) {
+      const flowFns = ctx.flowStartByTrigger.get(`${wid}:${fe.trigger}`) ?? [];
+      cases.push(`    case ${fe.id}: /* ${wg.widget.name} · ${fe.trigger}（逻辑流程触发） */
+${flowFns.map((fn) => `        ${fn}();`).join('\n')}
         break;`);
     }
   }

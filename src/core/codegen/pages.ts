@@ -30,6 +30,52 @@ function eventCode(t: string): string {
   }
 }
 
+function gridDescBase(cg: WidgetGen): string {
+  return `ui_grid_${cg.uid}`;
+}
+
+/** 容器 Flex / Grid 布局语句（LVGL 8.3 真实布局引擎） */
+function layoutLines(cg: WidgetGen): string[] {
+  const cfg = cg.widget.layout;
+  if (!cfg || cfg.type === 'none') return [];
+  const pad = Math.max(0, Math.round(cfg.padding || 0));
+  const gap = Math.max(0, Math.round(cfg.gap || 0));
+  const L: string[] = [];
+  if (cfg.type === 'flex') {
+    L.push(`lv_obj_set_flex_flow(o, ${cfg.direction === 'column' ? 'LV_FLEX_FLOW_COLUMN' : 'LV_FLEX_FLOW_ROW'});`);
+    L.push(`lv_obj_set_style_pad_all(o, ${pad}, 0);`);
+    L.push(`lv_obj_set_style_pad_row(o, ${gap}, 0);`);
+    L.push(`lv_obj_set_style_pad_column(o, ${gap}, 0);`);
+    const main = cfg.justify === 'center' ? 'LV_FLEX_ALIGN_CENTER' : cfg.justify === 'end' ? 'LV_FLEX_ALIGN_END' : cfg.justify === 'spaceBetween' ? 'LV_FLEX_ALIGN_SPACE_BETWEEN' : 'LV_FLEX_ALIGN_START';
+    const cross = cfg.align === 'center' ? 'LV_FLEX_ALIGN_CENTER' : cfg.align === 'end' ? 'LV_FLEX_ALIGN_END' : 'LV_FLEX_ALIGN_START';
+    // LVGL 8.3 中 flex_align 的第 2 个参数只决定子项在“轨道”内的对齐（单行时轨道高=子项高，几乎无效果），
+    // 第 3 个参数 track_cross_place 才决定轨道在容器交叉轴上的位置，因此把设计器的 align 传给第 3 个参数。
+    L.push(`lv_obj_set_flex_align(o, ${main}, LV_FLEX_ALIGN_START, ${cross});`);
+  } else {
+    L.push(`lv_obj_set_grid_dsc_array(o, ${gridDescBase(cg)}_col_dsc, ${gridDescBase(cg)}_row_dsc);`);
+    L.push(`lv_obj_set_style_pad_all(o, ${pad}, 0);`);
+    L.push(`lv_obj_set_style_pad_row(o, ${gap}, 0);`);
+    L.push(`lv_obj_set_style_pad_column(o, ${gap}, 0);`);
+  }
+  return L;
+}
+
+function gridDscLines(cg: WidgetGen, ctx: GenContext): string[] {
+  const cfg = cg.widget.layout;
+  if (!cfg || cfg.type !== 'grid') return [];
+  const children = ctx.widgets.filter((w) => {
+    const lp = ctx.layoutParent.get(w.widget.id);
+    return lp && lp.parent.widget.id === cg.widget.id;
+  });
+  const cols = Math.max(1, Math.round(cfg.columns || 1));
+  const rows = Math.max(1, Math.ceil(children.length / cols));
+  const fr = (n: number) => Array.from({ length: n }, () => 'LV_GRID_FR(1)').join(', ') + ', LV_GRID_TEMPLATE_LAST';
+  return [
+    `static const lv_coord_t ${gridDescBase(cg)}_col_dsc[] = { ${fr(cols)} };`,
+    `static const lv_coord_t ${gridDescBase(cg)}_row_dsc[] = { ${fr(rows)} };`,
+  ];
+}
+
 function fontStyleLines(cg: WidgetGen, ctx: GenContext, target: string): string[] {
   const w = cg.widget;
   if (w.fontFamily === 'default') return [];
@@ -82,6 +128,10 @@ function bindLines(cg: WidgetGen, ctx: GenContext, target: string): string[] {
     const id = ctx.eventIds.get(`${w.id}:${ev.id}`);
     if (id) L.push(`ui_events_bind(${target}, ${eventCode(ev.trigger)}, ${id});`);
   }
+  // 仅被逻辑流程触发（控件本身没有该类型事件）时补挂的回调
+  for (const fe of ctx.flowEventBindings.get(w.id) ?? []) {
+    L.push(`ui_events_bind(${target}, ${eventCode(fe.trigger)}, ${fe.id});`);
+  }
   return L;
 }
 
@@ -101,12 +151,19 @@ function genWidget(cg: WidgetGen, ctx: GenContext): { staticLines: string[]; lin
   const o = cg.cName;
   const staticLines: string[] = [];
   const L: string[] = [];
-  const pos = `lv_obj_set_pos(o, ${Math.round(w.x)}, ${Math.round(w.y)});`;
+  // 自动布局子控件：父对象改为布局容器，位置交给 LVGL Flex / Grid
+  const lp = ctx.layoutParent.get(w.id);
+  const parent = lp ? lp.parent.cName : 'scr';
+  const pos = !lp
+    ? `lv_obj_set_pos(o, ${Math.round(w.x)}, ${Math.round(w.y)});`
+    : lp.mode === 'grid'
+      ? `lv_obj_set_grid_cell(o, LV_GRID_ALIGN_START, ${lp.col}, 1, LV_GRID_ALIGN_START, ${lp.row}, 1);`
+      : `/* 位置由父容器 ${lp.parent.widget.name} 的 Flex 布局管理 */`;
   const size = `lv_obj_set_size(o, ${Math.max(1, Math.round(w.w))}, ${Math.max(1, Math.round(w.h))});`;
 
   switch (w.type) {
     case 'panel': {
-      L.push(`${o} = lv_obj_create(scr);`);
+      L.push(`${o} = lv_obj_create(${parent});`);
       L.push(`{`);
       L.push(`    lv_obj_t * o = ${o};`);
       L.push(`    ${pos}`);
@@ -114,13 +171,17 @@ function genWidget(cg: WidgetGen, ctx: GenContext): { staticLines: string[]; lin
       L.push(`    lv_obj_clear_flag(o, LV_OBJ_FLAG_SCROLLABLE);`);
       L.push(`    lv_obj_set_style_pad_all(o, 0, 0);`);
       for (const s of boxStyleLines(w)) L.push('    ' + s);
+      if (w.layout && w.layout.type !== 'none') {
+        if (w.layout.type === 'grid') staticLines.push(...gridDscLines(cg, ctx));
+        for (const s of layoutLines(cg)) L.push('    ' + s);
+      }
       for (const s of commonOpacityLines(w)) L.push('    ' + s);
       for (const s of bindLines(cg, ctx, 'o')) L.push('    ' + s);
       L.push(`}`);
       break;
     }
     case 'label': {
-      L.push(`${o} = lv_label_create(scr);`);
+      L.push(`${o} = lv_label_create(${parent});`);
       L.push(`{`);
       L.push(`    lv_obj_t * o = ${o};`);
       L.push(`    ${pos}`);
@@ -147,7 +208,7 @@ function genWidget(cg: WidgetGen, ctx: GenContext): { staticLines: string[]; lin
       break;
     }
     case 'button': {
-      L.push(`${o} = lv_btn_create(scr);`);
+      L.push(`${o} = lv_btn_create(${parent});`);
       L.push(`${cg.labelCName} = lv_label_create(${o});`);
       L.push(`{`);
       L.push(`    lv_obj_t * o = ${o};`);
@@ -179,7 +240,7 @@ function genWidget(cg: WidgetGen, ctx: GenContext): { staticLines: string[]; lin
         const zoomW = Math.round((w.w / aw) * 256);
         const zoomH = Math.round((w.h / ah) * 256);
         const zoom = Math.max(1, Math.min(65535, Math.abs(zoomW - zoomH) > 8 ? Math.round((zoomW + zoomH) / 2) : zoomW));
-        L.push(`${o} = lv_img_create(scr);`);
+        L.push(`${o} = lv_img_create(${parent});`);
         L.push(`{`);
         L.push(`    lv_obj_t * o = ${o};`);
         L.push(`    lv_img_set_src(o, &${sym});`);
@@ -195,7 +256,7 @@ function genWidget(cg: WidgetGen, ctx: GenContext): { staticLines: string[]; lin
         for (const s of bindLines(cg, ctx, 'o')) L.push('    ' + s);
         L.push(`}`);
       } else {
-        L.push(`${o} = lv_label_create(scr);`);
+        L.push(`${o} = lv_label_create(${parent});`);
         L.push(`{`);
         L.push(`    lv_obj_t * o = ${o};`);
         L.push(`    ${pos}`);
@@ -215,7 +276,7 @@ function genWidget(cg: WidgetGen, ctx: GenContext): { staticLines: string[]; lin
       const track = w.trackColor || '#22344D';
       const accent = w.color || '#3B82F6';
       const knob = w.knobColor || '#F8FAFC';
-      L.push(`${o} = lv_switch_create(scr);`);
+      L.push(`${o} = lv_switch_create(${parent});`);
       L.push(`{`);
       L.push(`    lv_obj_t * o = ${o};`);
       L.push(`    ${pos}`);
@@ -236,7 +297,7 @@ function genWidget(cg: WidgetGen, ctx: GenContext): { staticLines: string[]; lin
       const track = w.trackColor || '#22344D';
       const accent = w.color || '#3B82F6';
       const knob = w.knobColor || '#F8FAFC';
-      L.push(`${o} = lv_slider_create(scr);`);
+      L.push(`${o} = lv_slider_create(${parent});`);
       L.push(`{`);
       L.push(`    lv_obj_t * o = ${o};`);
       L.push(`    ${pos}`);
@@ -257,7 +318,7 @@ function genWidget(cg: WidgetGen, ctx: GenContext): { staticLines: string[]; lin
     case 'bar': {
       const track = w.trackColor || '#22344D';
       const accent = w.color || '#3B82F6';
-      L.push(`${o} = lv_bar_create(scr);`);
+      L.push(`${o} = lv_bar_create(${parent});`);
       L.push(`{`);
       L.push(`    lv_obj_t * o = ${o};`);
       L.push(`    ${pos}`);
@@ -278,7 +339,7 @@ function genWidget(cg: WidgetGen, ctx: GenContext): { staticLines: string[]; lin
     case 'arc': {
       const track = w.trackColor || '#22344D';
       const accent = w.color || '#3B82F6';
-      L.push(`${o} = lv_arc_create(scr);`);
+      L.push(`${o} = lv_arc_create(${parent});`);
       if (w.showValue && cg.valueLabelCName) L.push(`${cg.valueLabelCName} = lv_label_create(${o});`);
       L.push(`{`);
       L.push(`    lv_obj_t * o = ${o};`);
@@ -311,7 +372,7 @@ function genWidget(cg: WidgetGen, ctx: GenContext): { staticLines: string[]; lin
     case 'led': {
       const on = w.on !== false;
       const color = on ? (w.color || '#22C55E') : (w.offColor || '#475569');
-      L.push(`${o} = lv_obj_create(scr);`);
+      L.push(`${o} = lv_obj_create(${parent});`);
       L.push(`{`);
       L.push(`    lv_obj_t * o = ${o};`);
       L.push(`    ${pos}`);
@@ -333,7 +394,7 @@ function genWidget(cg: WidgetGen, ctx: GenContext): { staticLines: string[]; lin
     }
     case 'value': {
       const initial = formatWithUnit(Number(w.value ?? 0), w.decimals ?? 0, w.unit);
-      L.push(`${o} = lv_label_create(scr);`);
+      L.push(`${o} = lv_label_create(${parent});`);
       L.push(`{`);
       L.push(`    lv_obj_t * o = ${o};`);
       L.push(`    ${pos}`);
@@ -355,7 +416,7 @@ function genWidget(cg: WidgetGen, ctx: GenContext): { staticLines: string[]; lin
     }
     case 'dropdown': {
       const opts = (w.options && w.options.length ? w.options : ['选项 1']).join('\n');
-      L.push(`${o} = lv_dropdown_create(scr);`);
+      L.push(`${o} = lv_dropdown_create(${parent});`);
       L.push(`{`);
       L.push(`    lv_obj_t * o = ${o};`);
       L.push(`    ${pos}`);
@@ -374,7 +435,7 @@ function genWidget(cg: WidgetGen, ctx: GenContext): { staticLines: string[]; lin
     }
     case 'checkbox': {
       const accent = w.color || '#3B82F6';
-      L.push(`${o} = lv_checkbox_create(scr);`);
+      L.push(`${o} = lv_checkbox_create(${parent});`);
       L.push(`{`);
       L.push(`    lv_obj_t * o = ${o};`);
       L.push(`    ${pos}`);
@@ -400,7 +461,7 @@ function genWidget(cg: WidgetGen, ctx: GenContext): { staticLines: string[]; lin
       const points = [...rawPoints];
       while (points.length < count) points.push(points[points.length - 1] ?? 0);
       const accent = w.color || '#38BDF8';
-      L.push(`${o} = lv_chart_create(scr);`);
+      L.push(`${o} = lv_chart_create(${parent});`);
       L.push(`{`);
       L.push(`    lv_obj_t * o = ${o};`);
       L.push(`    ${pos}`);
@@ -425,7 +486,7 @@ function genWidget(cg: WidgetGen, ctx: GenContext): { staticLines: string[]; lin
       break;
     }
     case 'textarea': {
-      L.push(`${o} = lv_textarea_create(scr);`);
+      L.push(`${o} = lv_textarea_create(${parent});`);
       L.push(`{`);
       L.push(`    lv_obj_t * o = ${o};`);
       L.push(`    ${pos}`);
@@ -450,7 +511,7 @@ function genWidget(cg: WidgetGen, ctx: GenContext): { staticLines: string[]; lin
       const targetWg = w.targetId ? ctx.widgetById.get(w.targetId) : undefined;
       const targetPtr = targetWg && targetWg.widget.type === 'textarea' ? targetWg.cName : 'NULL';
       staticLines.push(keypadCallback(cg, ctx));
-      L.push(`${o} = lv_obj_create(scr);`);
+      L.push(`${o} = lv_obj_create(${parent});`);
       L.push(`{`);
       L.push(`    lv_obj_t * o = ${o};`);
       L.push(`    ${pos}`);
@@ -494,6 +555,127 @@ function genWidget(cg: WidgetGen, ctx: GenContext): { staticLines: string[]; lin
       L.push(`}`);
       break;
     }
+    case 'table': {
+      const rows = Math.max(1, Math.min(64, Math.round(w.rows ?? w.tableData?.length ?? 2)));
+      const cols = Math.max(1, Math.min(16, Math.round(w.cols ?? w.tableData?.[0]?.length ?? 2)));
+      const data = w.tableData ?? [];
+      L.push(`${o} = lv_table_create(${parent});`);
+      L.push(`{`);
+      L.push(`    lv_obj_t * o = ${o};`);
+      L.push(`    ${pos}`);
+      L.push(`    ${size}`);
+      L.push(`    lv_table_set_col_cnt(o, ${cols});`);
+      L.push(`    lv_table_set_row_cnt(o, ${rows});`);
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const cell = data[r]?.[c];
+          if (cell !== undefined && cell !== '') L.push(`    lv_table_set_cell_value(o, ${r}, ${c}, ${cString(cell)});`);
+        }
+      }
+      for (const s of boxStyleLines(w)) L.push('    ' + s);
+      L.push(`    lv_obj_set_style_pad_all(o, 4, 0);`);
+      L.push(`    lv_obj_set_style_text_color(o, lv_color_hex(${hexToLvColor(w.textColor)}), LV_PART_ITEMS);`);
+      if (w.fontFamily !== 'default') {
+        const use = ctx.fontByKey.get(`${w.fontFamily}:${widgetFontSize(w)}`);
+        if (use) L.push(`    lv_obj_set_style_text_font(o, &${use.symbol}, LV_PART_ITEMS);`);
+      }
+      for (const s of commonOpacityLines(w)) L.push('    ' + s);
+      for (const s of bindLines(cg, ctx, 'o')) L.push('    ' + s);
+      L.push(`}`);
+      break;
+    }
+    case 'calendar': {
+      const m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(w.selectedDate || '');
+      const year = m ? Number(m[1]) : 2026;
+      const month = m ? Math.max(1, Math.min(12, Number(m[2]))) : 1;
+      const day = m ? Math.max(1, Math.min(31, Number(m[3]))) : 1;
+      L.push(`${o} = lv_calendar_create(${parent});`);
+      L.push(`{`);
+      L.push(`    lv_obj_t * o = ${o};`);
+      L.push(`    ${pos}`);
+      L.push(`    ${size}`);
+      L.push(`    lv_calendar_set_today_date(o, ${year}, ${month}, ${day});`);
+      L.push(`    lv_calendar_set_showed_date(o, ${year}, ${month});`);
+      L.push(`    lv_calendar_header_arrow_create(o);`);
+      for (const s of boxStyleLines(w)) L.push('    ' + s);
+      L.push(`    lv_obj_set_style_pad_all(o, 4, 0);`);
+      L.push(`    lv_obj_set_style_text_color(o, lv_color_hex(${hexToLvColor(w.textColor)}), 0);`);
+      for (const s of fontStyleLines(cg, ctx, 'o')) L.push('    ' + s);
+      for (const s of commonOpacityLines(w)) L.push('    ' + s);
+      for (const s of bindLines(cg, ctx, 'o')) L.push('    ' + s);
+      L.push(`}`);
+      break;
+    }
+    case 'qrcode': {
+      const side = Math.max(21, Math.min(320, Math.round(Math.min(w.w, w.h))));
+      const text = w.text || '';
+      const byteLen = new TextEncoder().encode(text).length;
+      const dark = hexToLvColor(w.textColor || '#0f172a');
+      const light = hexToLvColor(w.bgOpacity > 0 ? (w.bgColor || '#ffffff') : '#ffffff');
+      L.push(`${o} = lv_qrcode_create(${parent}, ${side}, lv_color_hex(${dark}), lv_color_hex(${light}));`);
+      L.push(`{`);
+      L.push(`    lv_obj_t * o = ${o};`);
+      L.push(`    ${pos}`);
+      L.push(`    lv_obj_set_size(o, ${side}, ${side});`);
+      if (text) L.push(`    lv_qrcode_update(o, ${cString(text)}, ${byteLen});`);
+      for (const s of commonOpacityLines(w)) L.push('    ' + s);
+      for (const s of bindLines(cg, ctx, 'o')) L.push('    ' + s);
+      L.push(`}`);
+      break;
+    }
+    case 'roller': {
+      const opts = (w.options && w.options.length ? w.options : ['选项 1']).join('\n');
+      const idx = Math.max(0, Math.min((w.options?.length ?? 1) - 1, w.selectedIndex ?? 0));
+      const rowH = Math.max(14, widgetFontSize(w) + 10);
+      const visibleRows = Math.max(1, Math.min(6, Math.round(w.h / rowH)));
+      const accent = w.color || '#3B82F6';
+      L.push(`${o} = lv_roller_create(${parent});`);
+      L.push(`{`);
+      L.push(`    lv_obj_t * o = ${o};`);
+      L.push(`    ${pos}`);
+      L.push(`    ${size}`);
+      L.push(`    lv_roller_set_options(o, ${cString(opts)}, LV_ROLLER_MODE_NORMAL);`);
+      L.push(`    lv_roller_set_visible_row_count(o, ${visibleRows});`);
+      L.push(`    lv_roller_set_selected(o, ${idx}, LV_ANIM_OFF);`);
+      for (const s of boxStyleLines(w)) L.push('    ' + s);
+      L.push(`    lv_obj_set_style_text_color(o, lv_color_hex(${hexToLvColor(w.textColor)}), 0);`);
+      L.push(`    lv_obj_set_style_text_align(o, LV_TEXT_ALIGN_CENTER, 0);`);
+      L.push(`    lv_obj_set_style_text_color(o, lv_color_hex(0xFFFFFF), LV_PART_SELECTED);`);
+      L.push(`    lv_obj_set_style_bg_color(o, lv_color_hex(${hexToLvColor(accent)}), LV_PART_SELECTED);`);
+      L.push(`    lv_obj_set_style_bg_opa(o, LV_OPA_COVER, LV_PART_SELECTED);`);
+      L.push(`    lv_obj_set_style_border_width(o, 0, LV_PART_SELECTED);`);
+      for (const s of fontStyleLines(cg, ctx, 'o')) L.push('    ' + s);
+      for (const s of commonOpacityLines(w)) L.push('    ' + s);
+      for (const s of bindLines(cg, ctx, 'o')) L.push('    ' + s);
+      L.push(`}`);
+      break;
+    }
+    case 'list': {
+      const items = w.options && w.options.length ? w.options : ['项目 1'];
+      const sel = Math.max(0, Math.min(items.length - 1, w.selectedIndex ?? 0));
+      const accent = w.color || '#3B82F6';
+      L.push(`${o} = lv_list_create(${parent});`);
+      L.push(`{`);
+      L.push(`    lv_obj_t * o = ${o};`);
+      L.push(`    ${pos}`);
+      L.push(`    ${size}`);
+      for (const s of boxStyleLines(w)) L.push('    ' + s);
+      L.push(`    lv_obj_set_style_pad_all(o, 6, 0);`);
+      L.push(`    lv_obj_set_style_pad_row(o, 4, 0);`);
+      L.push(`    lv_obj_set_style_text_color(o, lv_color_hex(${hexToLvColor(w.textColor)}), 0);`);
+      for (const s of fontStyleLines(cg, ctx, 'o')) L.push('    ' + s);
+      items.forEach((item, i) => {
+        if (i === sel) {
+          L.push(`    { lv_obj_t * b = lv_list_add_btn(o, NULL, ${cString(item)}); lv_obj_set_style_bg_color(b, lv_color_hex(${hexToLvColor(accent)}), 0); lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0); }`);
+        } else {
+          L.push(`    { lv_obj_t * b = lv_list_add_btn(o, NULL, ${cString(item)}); lv_obj_set_style_bg_opa(b, LV_OPA_TRANSP, 0); }`);
+        }
+      });
+      for (const s of commonOpacityLines(w)) L.push('    ' + s);
+      for (const s of bindLines(cg, ctx, 'o')) L.push('    ' + s);
+      L.push(`}`);
+      break;
+    }
     default:
       L.push(`/* 未知控件类型: ${String((w as Widget).type)} */`);
   }
@@ -503,7 +685,10 @@ function genWidget(cg: WidgetGen, ctx: GenContext): { staticLines: string[]; lin
 export function generatePages(ctx: GenContext): Map<string, string> {
   const result = new Map<string, string>();
   for (const pg of ctx.pages) {
-    const wgs = ctx.widgets.filter((w) => w.page.page.id === pg.page.id);
+    // 启用自动布局的容器必须先创建（作为子控件的父对象），其余控件保持原有叠放顺序
+    const rawWgs = ctx.widgets.filter((w) => w.page.page.id === pg.page.id);
+    const isLayoutContainer = (wg: WidgetGen) => wg.widget.type === 'panel' && !!wg.widget.layout && wg.widget.layout.type !== 'none';
+    const wgs = [...rawWgs.filter(isLayoutContainer), ...rawWgs.filter((wg) => !isLayoutContainer(wg))];
     const statics: string[] = [];
     const body: string[] = [];
     for (const cg of wgs) {

@@ -1,4 +1,4 @@
-import type { Asset, Page, Project, ScreenConfig, UserCode, Widget, WidgetType, UiVariable, WidgetEvent, Action } from '../types';
+import type { Asset, Page, Project, ScreenConfig, ThemeDef, UserCode, Widget, WidgetType, UiVariable, WidgetEvent, Action } from '../types';
 
 export const PALETTE = {
   pageBg: '#0b1322',
@@ -37,11 +37,11 @@ export function newId(prefix = 'id'): string {
   return `${prefix}_${raw}`;
 }
 
-export const CONTROL_META: Record<WidgetType, { label: string; group: '基础' | '输入' | '显示' | '容器'; desc: string }> = {
+export const CONTROL_META: Record<WidgetType, { label: string; group: '基础' | '输入' | '显示' | '容器' | '高级'; desc: string }> = {
   label: { label: '文本 Label', group: '基础', desc: '静态或绑定变量的文字' },
   button: { label: '按钮 Button', group: '基础', desc: '可点击的触摸按钮' },
   image: { label: '图片 Image', group: '基础', desc: 'PNG/JPG/SVG 图片资源' },
-  panel: { label: '容器 Panel', group: '容器', desc: '分组背景与卡片' },
+  panel: { label: '容器 Panel', group: '容器', desc: '分组背景、卡片，可启用 Flex / Grid 自动布局' },
   switch: { label: '开关 Switch', group: '输入', desc: '布尔状态切换开关' },
   slider: { label: '滑动条 Slider', group: '输入', desc: '数值拖动调节' },
   checkbox: { label: '复选框 Checkbox', group: '输入', desc: '布尔勾选' },
@@ -53,7 +53,40 @@ export const CONTROL_META: Record<WidgetType, { label: string; group: '基础' |
   led: { label: 'LED 指示灯', group: '显示', desc: '状态指示与脉冲' },
   value: { label: '数值显示 Value', group: '显示', desc: '带小数位与单位的数字' },
   chart: { label: '折线图 Chart', group: '显示', desc: '实时数据趋势曲线' },
+  table: { label: '表格 Table', group: '高级', desc: 'LVGL lv_table 行列数据表' },
+  calendar: { label: '日历 Calendar', group: '高级', desc: 'LVGL lv_calendar 日期选择' },
+  qrcode: { label: '二维码 QRCode', group: '高级', desc: 'LVGL lv_qrcode 真实二维码' },
+  roller: { label: '滚轮选择 Roller', group: '高级', desc: 'LVGL lv_roller 滚轮选项' },
+  list: { label: '列表 List', group: '高级', desc: 'LVGL lv_list 可滚动按钮列表' },
 };
+
+export const DEFAULT_THEMES: ThemeDef[] = [
+  {
+    id: 'dark-industrial', name: '深色工业',
+    tokens: {
+      page: '#0b1322', panel: '#111d2f', surface: '#162539', text: '#e6eef9', muted: '#8ea3bf', primary: '#3b82f6',
+      success: '#22c55e', warning: '#f59e0b', danger: '#ef4444', border: '#263a54', track: '#22344d',
+    },
+  },
+  {
+    id: 'light-workshop', name: '浅色车间',
+    tokens: {
+      page: '#eef2f7', panel: '#ffffff', surface: '#f1f5f9', text: '#0f172a', muted: '#64748b', primary: '#2563eb',
+      success: '#16a34a', warning: '#d97706', danger: '#dc2626', border: '#cbd5e1', track: '#e2e8f0',
+    },
+  },
+  {
+    id: 'high-contrast', name: '高对比度（强光环境）',
+    tokens: {
+      page: '#000000', panel: '#111111', surface: '#1c1c1c', text: '#ffffff', muted: '#facc15', primary: '#00e5ff',
+      success: '#00ff66', warning: '#ffcc00', danger: '#ff2d55', border: '#ffffff', track: '#333333',
+    },
+  },
+];
+
+export function cloneDefaultThemes(): ThemeDef[] {
+  return DEFAULT_THEMES.map((t) => ({ id: t.id, name: t.name, tokens: { ...t.tokens } }));
+}
 
 export const EVENT_LABELS: Record<string, string> = {
   click: '点击',
@@ -159,6 +192,7 @@ export function createWidget(type: WidgetType, x: number, y: number, existing: W
     fontFamily,
     events: [],
     binding: null,
+    parentId: null,
   };
   switch (type) {
     case 'label':
@@ -191,9 +225,27 @@ export function createWidget(type: WidgetType, x: number, y: number, existing: W
       return { ...base, w: 190, h: 40, text: '', placeholder: '请输入内容', maxLength: 32, bgColor: '#0f1a2b', borderWidth: 1, borderColor: PALETTE.border, radius: 8, fontSize: 15 };
     case 'keypad':
       return { ...base, w: 210, h: 260, bgColor: '#0f1a2b', keyColor: '#22344d', color: '#3b82f6', textColor: '#e6eef9', borderWidth: 1, borderColor: PALETTE.border, radius: 10, targetId: '', fontSize: 18 };
+    case 'table':
+      return {
+        ...base, w: 280, h: 140, rows: 4, cols: 4, bgColor: '#0f1a2b', borderWidth: 1, borderColor: PALETTE.border, radius: 6, fontSize: 13,
+        textColor: '#e2e8f0', color: PALETTE.accent,
+        tableData: [['参数', '设定值', '实际值', '单位'], ['目标温度', '65', '64', '℃'], ['转速', '1200', '1198', 'RPM'], ['电压', '24.0', '24.1', 'V']],
+      };
+    case 'calendar':
+      return { ...base, w: 236, h: 220, bgColor: '#0f1a2b', borderWidth: 1, borderColor: PALETTE.border, radius: 8, textColor: '#e6eef9', color: PALETTE.accent, selectedDate: '2026-12-21', fontSize: 14 };
+    case 'qrcode':
+      return { ...base, w: 120, h: 120, text: 'https://touchui.studio', bgColor: '#ffffff', bgOpacity: 100, textColor: '#0f172a', radius: 0, fontSize: 12 };
+    case 'roller':
+      return { ...base, w: 140, h: 112, options: ['自动', '手动', '点动', '远程'], selectedIndex: 1, bgColor: '#0f1a2b', borderWidth: 1, borderColor: PALETTE.border, radius: 8, fontSize: 15, textColor: '#e6eef9', color: PALETTE.accent, textAlign: 'center' };
+    case 'list':
+      return { ...base, w: 180, h: 168, options: ['设备总览', '参数设置', '报警记录', '系统信息'], selectedIndex: 0, bgColor: '#0f1a2b', borderWidth: 1, borderColor: PALETTE.border, radius: 8, fontSize: 14, textColor: '#e6eef9', color: PALETTE.accent };
     default:
       return base;
   }
+}
+
+export function defaultLayout(type: 'flex' | 'grid' = 'flex'): NonNullable<Widget['layout']> {
+  return { type, direction: 'row', gap: 8, padding: 8, columns: 2, justify: 'start', align: 'start' };
 }
 
 export function createBlankPage(name = '主页面', background = PALETTE.pageBg): Page {
@@ -222,6 +274,10 @@ export function createEmptyProject(name = '未命名工程', screen?: Partial<Sc
     assets: [],
     userCode: defaultUserCode(name),
     startPageId: page.id,
+    themes: cloneDefaultThemes(),
+    activeThemeId: DEFAULT_THEMES[0].id,
+    flows: [],
+    comm: { connections: [] },
   };
 }
 

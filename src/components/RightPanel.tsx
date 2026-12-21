@@ -4,12 +4,13 @@ import {
   ChevronDown, ChevronRight, Plus, Trash2, Copy, ClipboardPaste, AlignLeft, AlignCenter, AlignRight, Move, SlidersHorizontal, Info, MousePointerClick,
 } from 'lucide-react';
 import { useEditor, type AlignKind } from '../store/editorStore';
-import type { Action, ColorProp, EventTrigger, Widget } from '../types';
-import { ACTION_LABELS, EVENT_LABELS } from '../core/defaults';
+import type { Action, ColorProp, EventTrigger, LayoutConfig, Widget } from '../types';
+import { ACTION_LABELS, defaultLayout, EVENT_LABELS } from '../core/defaults';
 import { bindingSupported } from '../core/codegen/variables';
 import { WidgetTypeIcon } from './WidgetIcon';
 import { fontCssFamily } from '../core/assets';
 import { screenDims } from '../core/defaults';
+import { getActiveTheme, isTokenRef, resolveColorWithTokens, TOKEN_DEFS } from '../core/theme';
 
 function Section({ title, children, defaultOpen = true, right }: { title: string; children: ReactNode; defaultOpen?: boolean; right?: ReactNode }) {
   const [open, setOpen] = useState(defaultOpen);
@@ -29,9 +30,13 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
 }
 
 export function ColorField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const project = useEditor((s) => s.project);
   const [text, setText] = useState(value || '#000000');
   useEffect(() => { setText(value || '#000000'); }, [value]);
-  const hex = /^#[0-9a-fA-F]{6}$/.test(text) ? text : (value || '#000000');
+  const theme = getActiveTheme(project);
+  const tokenRef = isTokenRef(value);
+  const resolved = tokenRef ? resolveColorWithTokens(theme.tokens, value) : (value || '#000000');
+  const hex = /^#[0-9a-fA-F]{6}$/.test(resolved) ? resolved : '#000000';
   return (
     <div className="color-field" style={{ flex: 1 }}>
       <label className="color-swatch" style={{ background: hex }}>
@@ -39,7 +44,9 @@ export function ColorField({ value, onChange }: { value: string; onChange: (v: s
       </label>
       <input
         className="input color-hex"
-        value={text}
+        value={tokenRef ? resolved : text}
+        disabled={tokenRef}
+        title={tokenRef ? `使用主题令牌 ${value}（修改请到「主题与令牌」或切换为自定义颜色）` : undefined}
         onChange={(e) => {
           let v = e.target.value.trim();
           if (v && !v.startsWith('#')) v = '#' + v;
@@ -49,6 +56,20 @@ export function ColorField({ value, onChange }: { value: string; onChange: (v: s
         onBlur={() => setText(value || '#000000')}
         spellCheck={false}
       />
+      <select
+        className="select"
+        style={{ width: 58, flex: '0 0 auto', paddingLeft: 4, paddingRight: 4 }}
+        value={tokenRef ? value : '__custom'}
+        title="选择设计令牌或自定义颜色"
+        onChange={(e) => {
+          const v = e.target.value;
+          if (v === '__custom') onChange(hex);
+          else onChange(v);
+        }}
+      >
+        <option value="__custom">自定</option>
+        {TOKEN_DEFS.map((t) => <option key={t.key} value={`@${t.key}`} title={t.desc}>{t.label}</option>)}
+      </select>
     </div>
   );
 }
@@ -89,7 +110,7 @@ function PointsEditor({ points, onChange }: { points: number[]; onChange: (p: nu
   return <textarea className="textarea mono" rows={2} value={text} onChange={(e) => setText(e.target.value)} onBlur={commit} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commit(); } }} title="以逗号分隔的初始数据点（至少 2 个）" />;
 }
 
-const INTERACTIVE_TWO_WAY = ['slider', 'bar', 'arc', 'switch', 'checkbox', 'dropdown', 'textarea'];
+const INTERACTIVE_TWO_WAY = ['slider', 'bar', 'arc', 'switch', 'checkbox', 'dropdown', 'roller', 'textarea'];
 
 function makeDefaultAction(type: Action['type'], project: ReturnType<typeof useEditor.getState>['project'], pageId: string): Action {
   const page = project.pages.find((p) => p.id === pageId) ?? project.pages[0];
@@ -119,7 +140,7 @@ function EventsEditor({ widget }: { widget: Widget }) {
   const removeAction = useEditor((s) => s.removeAction);
   const page = project.pages.find((p) => p.id === activePageId) ?? project.pages[0];
   const allWidgets = page?.widgets ?? [];
-  const textCapableTypes = ['label', 'button', 'value', 'checkbox', 'textarea'];
+  const textCapableTypes = ['label', 'button', 'value', 'checkbox', 'textarea', 'table', 'calendar', 'roller'];
 
   const targetSelect = (value: string, onPick: (id: string) => void) => (
     <select className="select" value={value} onChange={(e) => onPick(e.target.value)}>
@@ -239,7 +260,7 @@ function BindingEditor({ widget }: { widget: Widget }) {
   const mapText: Record<string, string> = {
     label: '变量 → 文本（只读显示）', button: '变量 → 按钮文字', value: '变量 → 数值（按小数位与单位格式化）',
     slider: '变量 ⇄ 滑块数值', bar: '变量 → 进度条数值', arc: '变量 → 圆弧数值', switch: '变量 ⇄ 开关状态', checkbox: '变量 ⇄ 勾选状态',
-    led: '变量 → 点亮 / 熄灭', dropdown: '变量 ⇄ 选中项索引', textarea: '变量 ⇄ 输入框文字', chart: '变量 → 实时曲线追加数据点',
+    led: '变量 → 点亮 / 熄灭', dropdown: '变量 ⇄ 选中项索引', roller: '变量 ⇄ 滚轮选中项索引', textarea: '变量 ⇄ 输入框文字', chart: '变量 → 实时曲线追加数据点',
   };
   return (
     <>
@@ -270,6 +291,52 @@ function BindingEditor({ widget }: { widget: Widget }) {
   );
 }
 
+function resizeTableMatrix(w: Widget, rows: number, cols: number): string[][] {
+  const prev = w.tableData ?? [];
+  return Array.from({ length: rows }, (_, r) => Array.from({ length: cols }, (_, c) => prev[r]?.[c] ?? ''));
+}
+
+function tableToText(data: string[][], rows: number, cols: number): string {
+  const m = Array.from({ length: rows }, (_, r) => Array.from({ length: cols }, (_, c) => data[r]?.[c] ?? ''));
+  return m.map((row) => row.join('\t')).join('\n');
+}
+
+function parseTableText(text: string, rows: number, cols: number): string[][] {
+  const lines = text.split(/\r?\n/);
+  return Array.from({ length: rows }, (_, r) => {
+    const cells = (lines[r] ?? '').split(/\t|,|，/);
+    return Array.from({ length: cols }, (_, c) => (cells[c] ?? '').trim());
+  });
+}
+
+function TableDataEditor({ widget, rows, cols, onChange }: { widget: Widget; rows: number; cols: number; onChange: (d: string[][]) => void }) {
+  const [text, setText] = useState(() => tableToText(widget.tableData ?? [], rows, cols));
+  useEffect(() => { setText(tableToText(widget.tableData ?? [], rows, cols)); }, [widget.id, rows, cols, widget.tableData]);
+  return (
+    <textarea
+      className="textarea mono"
+      rows={6}
+      value={text}
+      spellCheck={false}
+      placeholder="每行一行，单元格用 Tab 或逗号分隔"
+      onChange={(e) => setText(e.target.value)}
+      onBlur={() => onChange(parseTableText(text, rows, cols))}
+      data-testid="table-data-editor"
+    />
+  );
+}
+
+function FontSelect({ widget, upd, fontAssets }: { widget: Widget; upd: (patch: Partial<Widget>) => void; fontAssets: { id: string; name: string }[] }) {
+  return (
+    <Row label="字体">
+      <select className="select" value={widget.fontFamily} onChange={(e) => upd({ fontFamily: e.target.value })}>
+        <option value="default">默认 LVGL 字体（不含中文）</option>
+        {fontAssets.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+      </select>
+    </Row>
+  );
+}
+
 function SingleInspector({ widget }: { widget: Widget }) {
   const project = useEditor((s) => s.project);
   const activePageId = useEditor((s) => s.activePageId);
@@ -277,6 +344,8 @@ function SingleInspector({ widget }: { widget: Widget }) {
   const renameWidget = useEditor((s) => s.renameWidget);
   const duplicateSelected = useEditor((s) => s.duplicateSelected);
   const deleteSelected = useEditor((s) => s.deleteSelected);
+  const setWidgetParent = useEditor((s) => s.setWidgetParent);
+  const setWidgetLayout = useEditor((s) => s.setWidgetLayout);
   const panels = project.pages.find((p) => p.id === activePageId);
   const upd = (patch: Partial<Widget>) => updateWidget(widget.id, patch);
   const fontAssets = project.assets.filter((a) => a.kind === 'font');
@@ -285,6 +354,10 @@ function SingleInspector({ widget }: { widget: Widget }) {
   const textWidgets = ['label', 'button', 'checkbox', 'textarea', 'dropdown', 'value', 'keypad'];
   const showsText = textWidgets.includes(widget.type);
   const isValue = widget.type === 'value';
+  const pageWidgets = panels?.widgets ?? [];
+  const parentPanel = widget.parentId ? pageWidgets.find((p) => p.id === widget.parentId) : undefined;
+  const inAutoLayout = !!parentPanel && parentPanel.type === 'panel' && !!parentPanel.layout && parentPanel.layout.type !== 'none';
+  const layoutPanels = pageWidgets.filter((p) => p.type === 'panel' && !!p.layout && p.layout.type !== 'none' && p.id !== widget.id);
 
   return (
     <>
@@ -297,8 +370,8 @@ function SingleInspector({ widget }: { widget: Widget }) {
 
       <Section title="基础属性">
         <div className="grid-2">
-          <Row label="X"><NumField value={widget.x} min={0} max={W - 1} onChange={(n) => upd({ x: n })} /></Row>
-          <Row label="Y"><NumField value={widget.y} min={0} max={H - 1} onChange={(n) => upd({ y: n })} /></Row>
+          <Row label="X"><NumField value={widget.x} min={0} max={W - 1} disabled={inAutoLayout} onChange={(n) => upd({ x: n })} /></Row>
+          <Row label="Y"><NumField value={widget.y} min={0} max={H - 1} disabled={inAutoLayout} onChange={(n) => upd({ y: n })} /></Row>
           <Row label="宽度"><NumField value={widget.w} min={8} max={W} onChange={(n) => upd({ w: n })} /></Row>
           <Row label="高度"><NumField value={widget.h} min={8} max={H} onChange={(n) => upd({ h: n })} /></Row>
         </div>
@@ -329,6 +402,83 @@ function SingleInspector({ widget }: { widget: Widget }) {
             </div>
           </>
         )}
+      </Section>
+
+      {widget.type === 'panel' && (
+        <Section title="自动布局（Flex / Grid）">
+          <Row label="布局模式">
+            <select
+              className="select"
+              data-testid="layout-type"
+              value={widget.layout?.type ?? 'none'}
+              onChange={(e) => {
+                const type = e.target.value as LayoutConfig['type'];
+                if (type === 'none') setWidgetLayout(widget.id, undefined);
+                else setWidgetLayout(widget.id, { ...(widget.layout ?? defaultLayout(type === 'grid' ? 'grid' : 'flex')), type });
+              }}
+            >
+              <option value="none">无（子控件绝对定位）</option>
+              <option value="flex">Flex 弹性布局</option>
+              <option value="grid">Grid 网格布局</option>
+            </select>
+          </Row>
+          {widget.layout && widget.layout.type !== 'none' && (
+            <>
+              {widget.layout.type === 'flex' && (
+                <>
+                  <Row label="排列方向">
+                    <select className="select" data-testid="layout-direction" value={widget.layout.direction} onChange={(e) => setWidgetLayout(widget.id, { ...widget.layout!, direction: e.target.value as LayoutConfig['direction'] })}>
+                      <option value="row">水平 Row</option>
+                      <option value="column">垂直 Column</option>
+                    </select>
+                  </Row>
+                  <Row label="主轴对齐">
+                    <select className="select" value={widget.layout.justify} onChange={(e) => setWidgetLayout(widget.id, { ...widget.layout!, justify: e.target.value as LayoutConfig['justify'] })}>
+                      <option value="start">起始 Start</option>
+                      <option value="center">居中 Center</option>
+                      <option value="end">末尾 End</option>
+                      <option value="spaceBetween">两端分布 Space Between</option>
+                    </select>
+                  </Row>
+                  <Row label="交叉轴对齐">
+                    <select className="select" value={widget.layout.align} onChange={(e) => setWidgetLayout(widget.id, { ...widget.layout!, align: e.target.value as LayoutConfig['align'] })}>
+                      <option value="start">起始 Start</option>
+                      <option value="center">居中 Center</option>
+                      <option value="end">末尾 End</option>
+                    </select>
+                  </Row>
+                </>
+              )}
+              {widget.layout.type === 'grid' && (
+                <Row label="列数"><NumField value={widget.layout.columns} min={1} max={12} onChange={(n) => setWidgetLayout(widget.id, { ...widget.layout!, columns: n })} /></Row>
+              )}
+              <div className="grid-2">
+                <Row label="间距"><NumField value={widget.layout.gap} min={0} max={80} onChange={(n) => setWidgetLayout(widget.id, { ...widget.layout!, gap: n })} suffix="px" /></Row>
+                <Row label="内边距"><NumField value={widget.layout.padding} min={0} max={80} onChange={(n) => setWidgetLayout(widget.id, { ...widget.layout!, padding: n })} suffix="px" /></Row>
+              </div>
+              <div className="hint">
+                子控件：在子控件的「布局归属」中选择当前面板后，画布将按 {widget.layout.type === 'flex' ? 'LVGL Flex' : 'LVGL Grid'} 自动排列（共 {pageWidgets.filter((w) => w.parentId === widget.id).length} 个）。
+                {widget.layout.type === 'flex' ? ' 子控件保持自身宽高，位置由方向 / 间距 / 对齐决定。' : ' 列宽与行高等分（LV_GRID_FR(1)），子控件放在单元格左上角。'}
+                导出时生成真实 <code>lv_obj_set_flex_*</code> / <code>lv_obj_set_grid_*</code> 代码。
+              </div>
+            </>
+          )}
+          {(!widget.layout || widget.layout.type === 'none') && (
+            <div className="hint">启用 Flex 或 Grid 后，可在子控件的「布局归属」中选择本面板以参与自动布局；设计画布、仿真器与导出 LVGL 代码使用同一布局算法。</div>
+          )}
+        </Section>
+      )}
+
+      <Section title="布局归属">
+        <Row label="父容器">
+          <select className="select" data-testid="widget-parent" value={widget.parentId ?? ''} onChange={(e) => setWidgetParent(widget.id, e.target.value || null)}>
+            <option value="">屏幕（不参与自动布局）</option>
+            {layoutPanels.map((p) => <option key={p.id} value={p.id}>{p.name}（{p.layout?.type === 'grid' ? 'Grid' : 'Flex'}）</option>)}
+          </select>
+        </Row>
+        {inAutoLayout
+          ? <div className="warn-text" style={{ color: 'var(--accent-2)' }}>当前控件由「{parentPanel?.name}」自动布局定位，画布上不可自由拖动 X / Y；宽高仍可修改。</div>
+          : <div className="hint">{layoutPanels.length ? '选择启用了自动布局的面板后，控件将由该容器的 Flex / Grid 规则定位。' : '当前页面还没有启用自动布局的面板。先选中一个面板并在「自动布局」中选择 Flex 或 Grid。'}</div>}
       </Section>
 
       <Section title={isValue ? '数值与文本' : '文本属性'}>
@@ -496,6 +646,85 @@ function SingleInspector({ widget }: { widget: Widget }) {
         </Section>
       )}
 
+      {widget.type === 'table' && (() => {
+        const rows = Math.max(1, Math.min(64, widget.rows ?? widget.tableData?.length ?? 4));
+        const cols = Math.max(1, Math.min(16, widget.cols ?? widget.tableData?.[0]?.length ?? 4));
+        return (
+          <Section title="表格属性">
+            <div className="grid-2">
+              <Row label="行数"><NumField value={rows} min={1} max={64} onChange={(n) => upd({ rows: n, cols, tableData: resizeTableMatrix(widget, n, cols) })} /></Row>
+              <Row label="列数"><NumField value={cols} min={1} max={16} onChange={(n) => upd({ rows, cols: n, tableData: resizeTableMatrix(widget, rows, n) })} /></Row>
+            </div>
+            <div>
+              <label className="hint" style={{ display: 'block', marginBottom: 4 }}>单元格数据（每行一行，Tab 或逗号分隔列；失焦后保存）</label>
+              <TableDataEditor widget={widget} rows={rows} cols={cols} onChange={(d) => upd({ tableData: d })} />
+            </div>
+            <Row label="表头 / 强调色"><ColorField value={widget.color} onChange={(v) => upd({ color: v })} /></Row>
+            <Row label="文字颜色"><ColorField value={widget.textColor} onChange={(v) => upd({ textColor: v })} /></Row>
+            <div className="grid-2">
+              <Row label="字号"><NumField value={widget.fontSize} min={6} max={48} onChange={(n) => upd({ fontSize: n })} suffix="px" /></Row>
+              <FontSelect widget={widget} upd={upd} fontAssets={fontAssets} />
+            </div>
+            <div className="hint">导出为 LVGL <code>lv_table</code>：行列上限分别为 64 / 16，单元格用 <code>lv_table_set_cell_value()</code> 写入；表头强调色不单独绘制，仅用于画布/仿真器表头提示色。</div>
+          </Section>
+        );
+      })()}
+
+      {widget.type === 'calendar' && (
+        <Section title="日历属性">
+          <Row label="选中日期"><input className="input" type="date" value={widget.selectedDate ?? '2026-12-21'} onChange={(e) => upd({ selectedDate: e.target.value || '2026-12-21' })} data-testid="calendar-date" /></Row>
+          <Row label="强调颜色"><ColorField value={widget.color} onChange={(v) => upd({ color: v })} /></Row>
+          <Row label="文字颜色"><ColorField value={widget.textColor} onChange={(v) => upd({ textColor: v })} /></Row>
+          <div className="grid-2">
+            <Row label="字号"><NumField value={widget.fontSize} min={6} max={48} onChange={(n) => upd({ fontSize: n })} suffix="px" /></Row>
+            <FontSelect widget={widget} upd={upd} fontAssets={fontAssets} />
+          </div>
+          <div className="hint">导出为 <code>lv_calendar</code> + <code>lv_calendar_header_arrow_create</code>；日期用于设置显示月份与今日日期（<code>lv_calendar_set_showed_date</code> / <code>set_today_date</code>）。</div>
+        </Section>
+      )}
+
+      {widget.type === 'qrcode' && (
+        <Section title="二维码属性">
+          <div>
+            <label className="hint" style={{ display: 'block', marginBottom: 4 }}>二维码内容（文本 / URL，UTF-8）</label>
+            <textarea className="textarea" rows={3} value={widget.text} onChange={(e) => upd({ text: e.target.value })} data-testid="qrcode-text" />
+          </div>
+          <Row label="深色模块"><ColorField value={widget.textColor} onChange={(v) => upd({ textColor: v })} /></Row>
+          <Row label="浅色底"><ColorField value={widget.bgColor} onChange={(v) => upd({ bgColor: v, bgOpacity: 100 })} /></Row>
+          <div className="hint">导出为 LVGL 内置 <code>lv_qrcode</code>：边长取控件宽高较小值（限制 21~320 px），内容字节数需在二维码版本 1~40 容量内（纠错 M 最大约 2331 字节）。设计画布与仿真器使用同一内容实时计算真实二维码矩阵。</div>
+        </Section>
+      )}
+
+      {(widget.type === 'roller' || widget.type === 'list') && (
+        <Section title={widget.type === 'roller' ? '滚轮选项' : '列表选项'}>
+          <div>
+            <label className="hint" style={{ display: 'block', marginBottom: 4 }}>每行一个选项</label>
+            <textarea
+              className="textarea"
+              rows={4}
+              value={(widget.options ?? []).join('\n')}
+              onChange={(e) => {
+                const options = e.target.value.split('\n');
+                upd({ options, selectedIndex: Math.min(widget.selectedIndex ?? 0, Math.max(0, options.length - 1)) });
+              }}
+              data-testid="options-editor"
+            />
+          </div>
+          <Row label="默认选中"><NumField value={widget.selectedIndex ?? 0} min={0} max={Math.max(0, (widget.options?.length ?? 1) - 1)} onChange={(n) => upd({ selectedIndex: n })} /></Row>
+          <Row label="强调颜色"><ColorField value={widget.color} onChange={(v) => upd({ color: v })} /></Row>
+          <Row label="文字颜色"><ColorField value={widget.textColor} onChange={(v) => upd({ textColor: v })} /></Row>
+          <div className="grid-2">
+            <Row label="字号"><NumField value={widget.fontSize} min={6} max={48} onChange={(n) => upd({ fontSize: n })} suffix="px" /></Row>
+            <FontSelect widget={widget} upd={upd} fontAssets={fontAssets} />
+          </div>
+          <div className="hint">
+            {widget.type === 'roller'
+              ? '导出为 lv_roller：选项以 "\\n" 分隔，可见行数按控件高度与字号自动计算（1~6 行），选中行使用强调色背景。支持与整型变量双向绑定索引。'
+              : '导出为 lv_list：每个选项生成一个 lv_list_add_btn，默认选中项使用强调色背景。画布 / 仿真器中可点击切换选中项。'}
+          </div>
+        </Section>
+      )}
+
       <Section title="数据绑定">
         <BindingEditor widget={widget} />
       </Section>
@@ -507,7 +736,7 @@ function SingleInspector({ widget }: { widget: Widget }) {
       <Section title="LVGL 导出属性" defaultOpen={false}>
         <div className="hint" style={{ lineHeight: 1.8 }}>
           导出目标：<b>LVGL 8.3</b> / C 语言 / RGB565。<br />
-          控件对象：<code>lv_{widget.type === 'value' || widget.type === 'label' ? 'label' : widget.type === 'led' || widget.type === 'panel' ? 'obj' : widget.type === 'textarea' ? 'textarea' : widget.type}_create()</code><br />
+          控件对象：<code>lv_{({ value: 'label', label: 'label', led: 'obj', panel: 'obj', qrcode: 'qrcode', table: 'table', calendar: 'calendar', roller: 'roller', list: 'list' } as Record<string, string>)[widget.type] ?? widget.type}_create()</code><br />
           字体：{widget.fontFamily === 'default' ? 'LV_FONT_DEFAULT（内置 Montserrat，不含中文）' : `&ui_font_${widget.fontFamily.replace(/[^A-Za-z0-9_]/g, '_')}_${Math.round(widget.fontSize)}（按实际字符裁剪）`}<br />
           绑定：{widget.binding ? (project.variables.find((v) => v.id === widget.binding?.variableId)?.name ? `ui_var_${project.variables.find((v) => v.id === widget.binding?.variableId)?.name}` : '—') : '无'}<br />
           事件：{widget.events.reduce((n, e) => n + e.actions.length, 0)} 个动作
@@ -599,11 +828,16 @@ export default function RightPanel() {
                 屏幕：<b>{W} × {H}</b> · {project.screen.orientation === 'landscape' ? '横屏' : '竖屏'} · RGB565<br />
                 页面：{project.pages.length} 个 · 控件：{project.pages.reduce((n, p) => n + p.widgets.length, 0)} 个<br />
                 变量：{project.variables.length} 个 · 事件动作：{eventCount} 个<br />
-                素材：{project.assets.length} 个（图片 {project.assets.filter((a) => a.kind === 'image').length} / 字体 {project.assets.filter((a) => a.kind === 'font').length}）
+                素材：{project.assets.length} 个（图片 {project.assets.filter((a) => a.kind === 'image').length} / 字体 {project.assets.filter((a) => a.kind === 'font').length}）<br />
+                主题：{project.themes?.length ?? 0} 个 · 流程：{project.flows?.length ?? 0} 个 · 通信连接：{project.comm?.connections?.length ?? 0} 个
               </div>
               <div className="grid-2">
                 <button className="btn sm" onClick={() => openModal('screen')}>屏幕配置</button>
                 <button className="btn sm" onClick={() => openModal('newproject')}>切换示例 / 新建</button>
+                <button className="btn sm" onClick={() => openModal('themes')}>主题与令牌</button>
+                <button className="btn sm" onClick={() => openModal('flows')}>逻辑流程</button>
+                <button className="btn sm" onClick={() => openModal('comm')}>通信配置</button>
+                <button className="btn sm" onClick={() => openModal('ai')}>AI 助手</button>
               </div>
             </Section>
             <Section title="快速开始" defaultOpen>

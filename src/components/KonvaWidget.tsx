@@ -4,6 +4,7 @@ import type { Asset, Widget } from '../types';
 import type Konva from 'konva';
 import { formatWithUnit, KEYPAD_KEYS } from '../core/runtime';
 import { fontCssFamily } from '../core/assets';
+import { qrMatrixFor } from '../core/qr';
 
 const DEFAULT_FONT = '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", "Segoe UI", sans-serif';
 
@@ -292,6 +293,156 @@ function KonvaWidget({ widget: w, image }: { widget: Widget; image?: HTMLImageEl
               <Group key={key} x={x} y={y}>
                 <Rect width={cw} height={ch} cornerRadius={8} fill={isDel ? (w.color || '#3b82f6') : (w.keyColor || '#22344d')} />
                 <Text text={isDel ? '退格' : key} width={cw} height={ch} align="center" verticalAlign="middle" fill={w.textColor} fontSize={w.fontSize} fontFamily={fontFor(w)} />
+              </Group>
+            );
+          })}
+        </Group>
+      );
+    }
+    case 'table': {
+      const rows = clamp(Math.round(w.rows ?? w.tableData?.length ?? 2), 1, 64);
+      const cols = clamp(Math.round(w.cols ?? w.tableData?.[0]?.length ?? 2), 1, 16);
+      const cw = w.w / cols;
+      const ch = w.h / rows;
+      const lines: number[] = [];
+      for (let c = 1; c < cols; c++) lines.push(c * cw, 0, c * cw, w.h);
+      for (let r = 1; r < rows; r++) lines.push(0, r * ch, w.w, r * ch);
+      const fs = Math.max(8, Math.min(w.fontSize, ch - 4, 16));
+      return (
+        <Group {...common}>
+          <Rect width={w.w} height={w.h} {...boxProps(w)} />
+          {rows > 1 && <Rect x={1} y={1} width={Math.max(0, w.w - 2)} height={Math.max(4, ch - 1)} fill={w.color || '#3b82f6'} opacity={0.14} cornerRadius={Math.min(4, w.radius)} />}
+          {lines.length > 0 && <Line points={lines} stroke={w.borderColor || '#334155'} strokeWidth={1} opacity={0.8} />}
+          {Array.from({ length: rows }).flatMap((_, r) =>
+            Array.from({ length: cols }).map((__, c) => {
+              const txt = w.tableData?.[r]?.[c] ?? '';
+              if (!txt) return null;
+              return (
+                <Text key={`${r}-${c}`} text={txt} x={c * cw + 3} y={r * ch + 1} width={Math.max(1, cw - 6)} height={Math.max(1, ch - 2)}
+                  fill={w.textColor} fontSize={fs} fontFamily={fontFor(w)} verticalAlign="middle" wrap="none" ellipsis />
+              );
+            }),
+          )}
+        </Group>
+      );
+    }
+    case 'calendar': {
+      const m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(w.selectedDate || '');
+      const year = m ? Number(m[1]) : 2026;
+      const month = m ? Math.max(1, Math.min(12, Number(m[2]))) : 1;
+      const selDay = m ? Number(m[3]) : 1;
+      const accent = w.color || '#3b82f6';
+      const firstDow = new Date(year, month - 1, 1).getDay();
+      const daysInMonth = new Date(year, month, 0).getDate();
+      const headerH = Math.max(24, w.h * 0.16);
+      const weekH = Math.max(16, w.h * 0.11);
+      const gridTop = headerH + weekH;
+      const cellW = w.w / 7;
+      const cellH = Math.max(10, (w.h - gridTop) / 6);
+      const fs = Math.max(8, Math.min(w.fontSize, weekH - 4, 16));
+      const weeks = ['日', '一', '二', '三', '四', '五', '六'];
+      return (
+        <Group {...common}>
+          <Rect width={w.w} height={w.h} {...boxProps(w)} />
+          <Text text={`‹   ${year}年${month}月   ›`} width={w.w} height={headerH} align="center" verticalAlign="middle" fill={w.textColor} fontSize={Math.max(10, fs + 1)} fontFamily={fontFor(w)} />
+          {weeks.map((d, i) => (
+            <Text key={d} text={d} x={i * cellW} y={headerH} width={cellW} height={weekH} align="center" verticalAlign="middle" fill={w.textColor} opacity={0.7} fontSize={Math.max(8, fs - 1)} fontFamily={fontFor(w)} />
+          ))}
+          {Array.from({ length: daysInMonth }).map((_, i) => {
+            const day = i + 1;
+            const idx = firstDow + i;
+            const col = idx % 7;
+            const row = Math.floor(idx / 7);
+            if (row > 5) return null;
+            const cx = col * cellW + cellW / 2;
+            const cy = gridTop + row * cellH + cellH / 2;
+            const r = Math.max(4, Math.min(cellW, cellH) * 0.38);
+            return (
+              <Group key={day}>
+                {day === selDay && <Circle x={cx} y={cy} radius={r} fill={accent} />}
+                <Text text={String(day)} x={col * cellW} y={cy - cellH / 2} width={cellW} height={cellH} align="center" verticalAlign="middle"
+                  fill={day === selDay ? '#ffffff' : w.textColor} fontSize={Math.max(8, Math.min(fs, cellH - 2))} fontFamily={fontFor(w)} />
+              </Group>
+            );
+          })}
+        </Group>
+      );
+    }
+    case 'qrcode': {
+      const side = Math.max(21, Math.min(w.w, w.h));
+      const qr = qrMatrixFor(w.text || '');
+      const light = w.bgOpacity > 0 ? w.bgColor : '#ffffff';
+      const dark = w.textColor || '#0f172a';
+      const margin = 2;
+      const total = qr.size + margin * 2;
+      const cell = qr.size > 0 ? side / total : 0;
+      return (
+        <Group {...common}>
+          <Rect width={w.w} height={w.h} fill={light} fillEnabled={w.bgOpacity > 0 || true} cornerRadius={w.radius}
+            stroke={w.borderWidth > 0 ? w.borderColor : undefined} strokeWidth={w.borderWidth} {...shadowProps(w)} />
+          {qr.size > 0 && (
+            <Shape
+              x={(w.w - side) / 2}
+              y={(w.h - side) / 2}
+              width={side}
+              height={side}
+              sceneFunc={(ctx: Konva.Context) => {
+                ctx.setAttr('fillStyle', dark);
+                for (let r = 0; r < qr.size; r++) {
+                  for (let c = 0; c < qr.size; c++) {
+                    if (!qr.modules[r][c]) continue;
+                    ctx.fillRect(Math.floor((c + margin) * cell), Math.floor((r + margin) * cell), Math.ceil(cell), Math.ceil(cell));
+                  }
+                }
+              }}
+            />
+          )}
+          {qr.size === 0 && <Text text="二维码" width={w.w} height={w.h} align="center" verticalAlign="middle" fill="#64748b" fontSize={12} fontFamily={DEFAULT_FONT} />}
+        </Group>
+      );
+    }
+    case 'roller': {
+      const opts = w.options && w.options.length ? w.options : ['选项 1'];
+      const idx = clamp(w.selectedIndex ?? 0, 0, opts.length - 1);
+      const rowH = Math.max(14, w.fontSize + 10);
+      const visible = clamp(Math.round(w.h / rowH), 1, 6);
+      const selH = Math.min(w.h, rowH + 6);
+      const accent = w.color || '#3b82f6';
+      const start = idx - Math.floor(visible / 2);
+      const rows: Array<{ opt: string; offset: number }> = [];
+      for (let k = 0; k < visible; k++) {
+        const oi = start + k;
+        if (oi >= 0 && oi < opts.length) rows.push({ opt: opts[oi], offset: k - Math.floor(visible / 2) });
+      }
+      return (
+        <Group {...common}>
+          <Rect width={w.w} height={w.h} {...boxProps(w)} />
+          <Rect x={4} y={w.h / 2 - selH / 2} width={Math.max(0, w.w - 8)} height={selH} cornerRadius={4} fill={accent} />
+          {rows.map(({ opt, offset }) => (
+            <Text key={offset} text={opt} x={8} y={w.h / 2 + offset * rowH - rowH / 2} width={Math.max(1, w.w - 16)} height={rowH}
+              align="center" verticalAlign="middle" wrap="none" ellipsis fill={offset === 0 ? '#ffffff' : w.textColor} fontSize={w.fontSize} fontFamily={fontFor(w)} />
+          ))}
+        </Group>
+      );
+    }
+    case 'list': {
+      const items = w.options && w.options.length ? w.options : ['项目 1'];
+      const sel = clamp(w.selectedIndex ?? 0, 0, items.length - 1);
+      const accent = w.color || '#3b82f6';
+      const pad = 6;
+      const gap = 4;
+      const rowH = Math.max(14, (w.h - pad * 2 - gap * Math.max(0, items.length - 1)) / items.length);
+      return (
+        <Group {...common}>
+          <Rect width={w.w} height={w.h} {...boxProps(w)} />
+          {items.map((item, i) => {
+            const y = pad + i * (rowH + gap);
+            if (y + rowH > w.h + 1) return null;
+            return (
+              <Group key={i} y={y}>
+                <Rect x={pad} width={Math.max(0, w.w - pad * 2)} height={rowH} cornerRadius={4} fill={i === sel ? accent : w.bgColor} fillOpacity={i === sel ? 1 : 0} />
+                <Text text={item} x={pad + 8} width={Math.max(1, w.w - pad * 2 - 16)} height={rowH} fill={i === sel ? '#ffffff' : w.textColor}
+                  fontSize={w.fontSize} fontFamily={fontFor(w)} verticalAlign="middle" wrap="none" ellipsis />
               </Group>
             );
           })}

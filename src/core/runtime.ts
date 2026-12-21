@@ -1,4 +1,6 @@
-import type { Action, Project, RuntimeWidgetState, SimLog, UiVariable, Widget } from '../types';
+import type { Action, Flow, FlowNode, FlowNodeConfig, Project, RuntimeWidgetState, SimLog, UiVariable, Widget } from '../types';
+import { csvReplayValue } from './replay';
+import { evalScript } from './expr';
 
 export type VarValue = number | boolean | string;
 
@@ -16,6 +18,13 @@ export interface RuntimeState {
   logSeq: number;
   tickCount: number;
   paramDraft?: Record<string, string>;
+  /** 流程定时器上次触发时间（key = flowId:nodeId），单位 ms */
+  flowTimerLast: Record<string, number>;
+  /** 流程延时节点挂起的后续节点 */
+  flowDelays: { id: number; flowId: string; nodeId: string; dueMs: number }[];
+  flowDelaySeq: number;
+  /** 流程节点执行次数（用于仿真监控） */
+  flowRuns: Record<string, number>;
 }
 
 export interface LogOptions {
@@ -112,7 +121,9 @@ function bindingPatch(w: Widget, variable: UiVariable, value: VarValue): Runtime
       return { checked: truthy(value) };
     case 'led':
       return { on: truthy(value) };
-    case 'dropdown': {
+    case 'dropdown':
+    case 'roller':
+    case 'list': {
       const maxIdx = Math.max(0, (w.options?.length ?? 1) - 1);
       return { selectedIndex: clamp(Math.round(num), 0, maxIdx) };
     }
@@ -170,6 +181,10 @@ export function initRuntime(project: Project): RuntimeState {
     callCounts: {},
     logSeq: 0,
     tickCount: 0,
+    flowTimerLast: {},
+    flowDelays: [],
+    flowDelaySeq: 0,
+    flowRuns: {},
   };
   for (const v of project.variables) runtime.vars[v.id] = parseVarInitial(v);
   for (const page of project.pages) {
@@ -231,6 +246,30 @@ export function executeAction(project: Project, runtime: RuntimeState, action: A
     case 'set_text': {
       const found = findWidget(project, action.targetId);
       if (!found) { pushLog(runtime, 'error', `修改文字失败：控件不存在`); return; }
+      const w = found.widget;
+      if (w.type === 'roller' || w.type === 'list') {
+        const opts = w.options ?? [];
+        const numeric = action.text.trim() !== '' && Number.isFinite(Number(action.text));
+        const match = opts.findIndex((o) => o === action.text);
+        const idx = numeric ? Math.max(0, Math.min(opts.length - 1, Math.round(Number(action.text)))) : match;
+        if (idx >= 0 && opts.length > 0) {
+          runtime.overrides[action.targetId] = { ...(runtime.overrides[action.targetId] ?? {}), selectedIndex: idx };
+          pushLog(runtime, 'action', `修改「${found.widget.name}」选中项 → ${opts[idx]}`);
+        } else {
+          pushLog(runtime, 'action', `修改「${found.widget.name}」：未找到匹配的选项文本，已跳过`);
+        }
+        return;
+      }
+      if (w.type === 'calendar') {
+        const m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(action.text.trim());
+        if (m) {
+          runtime.overrides[action.targetId] = { ...(runtime.overrides[action.targetId] ?? {}), selectedDate: action.text.trim() };
+          pushLog(runtime, 'action', `修改日历「${found.widget.name}」日期 → ${action.text.trim()}`);
+        } else {
+          pushLog(runtime, 'action', `修改日历「${found.widget.name}」失败：日期格式应为 YYYY-MM-DD`);
+        }
+        return;
+      }
       runtime.overrides[action.targetId] = { ...(runtime.overrides[action.targetId] ?? {}), text: action.text };
       pushLog(runtime, 'action', `修改文字「${found.widget.name}」= "${action.text.replace(/\n/g, ' / ')}"`);
       return;
@@ -298,7 +337,209 @@ export function fireEvent(project: Project, runtime: RuntimeState, widgetId: str
       executed++;
     }
   }
+  executed += triggerFlows(project, runtime, widgetId, trigger);
   return executed;
+}
+
+/* ============================== 逻辑流程执行 ============================== */
+
+function flowVariable(project: Project, variableId: string | undefined): UiVariable | undefined {
+  return variableId ? project.variables.find((v) => v.id === variableId) : undefined;
+}
+
+function conditionResult(variable: UiVariable | undefined, current: VarValue | undefined, op: string, rawRight: string): boolean {
+  if (!variable) return false;
+  const right = rawRight.trim();
+  if (variable.type === 'string') {
+    const a = String(current ?? '');
+    switch (op) {
+      case '==': return a === rawRight;
+      case '!=': return a !== rawRight;
+      case '>': return a > rawRight;
+      case '>=': return a >= rawRight;
+      case '<': return a < rawRight;
+      case '<=': return a <= rawRight;
+      default: return false;
+    }
+  }
+  if (variable.type === 'bool') {
+    const a = truthy(current);
+    const b = right.toLowerCase() === 'true' || right === '1';
+    if (op === '==') return a === b;
+    if (op === '!=') return a !== b;
+    return false;
+  }
+  const a = asNumber(current);
+  const b = Number(right === '' ? 0 : right);
+  if (!Number.isFinite(b)) return false;
+  switch (op) {
+    case '==': return a === b;
+    case '!=': return a !== b;
+    case '>': return a > b;
+    case '>=': return a >= b;
+    case '<': return a < b;
+    case '<=': return a <= b;
+    default: return false;
+  }
+}
+
+function runSetVarNode(project: Project, runtime: RuntimeState, flow: Flow, cfg: FlowNodeConfig): void {
+  const variable = flowVariable(project, cfg.variableId);
+  if (!variable) { pushLog(runtime, 'error', `[${flow.name}] 变量运算失败：变量不存在`); return; }
+  const op = cfg.op || '=';
+  const cur = runtime.vars[variable.id];
+  if (op === '=') {
+    setVariable(project, runtime, variable.id, cfg.value ?? '', { silent: true });
+    pushLog(runtime, 'action', `[${flow.name}] ${variable.name} = ${cfg.value ?? ''}`);
+    return;
+  }
+  if (variable.type === 'bool') {
+    if (op === '+=' && (cfg.value ?? '').trim().toLowerCase() === 'toggle') {
+      setVariable(project, runtime, variable.id, !truthy(cur), { silent: true });
+      pushLog(runtime, 'action', `[${flow.name}] ${variable.name} 取反 → ${!truthy(cur)}`);
+    } else {
+      pushLog(runtime, 'error', `[${flow.name}] bool 变量仅支持 '=' 或 '+=' toggle`);
+    }
+    return;
+  }
+  if (variable.type === 'string') {
+    if (op === '+=') {
+      setVariable(project, runtime, variable.id, String(cur ?? '') + (cfg.value ?? ''), { silent: true });
+      pushLog(runtime, 'action', `[${flow.name}] ${variable.name} 追加 "${cfg.value ?? ''}"`);
+    } else {
+      pushLog(runtime, 'error', `[${flow.name}] string 变量仅支持 '=' 或 '+='`);
+    }
+    return;
+  }
+  const delta = Number(cfg.value ?? 0);
+  if (!Number.isFinite(delta)) { pushLog(runtime, 'error', `[${flow.name}] 变量运算的右值不是数字`); return; }
+  const a = asNumber(cur);
+  let next: number;
+  if (op === '+=') next = a + delta;
+  else if (op === '-=') next = a - delta;
+  else if (op === '*=') next = a * delta;
+  else if (op === '/=') {
+    if (delta === 0) { pushLog(runtime, 'error', `[${flow.name}] 除数为 0，已跳过`); return; }
+    next = a / delta;
+  } else { pushLog(runtime, 'error', `[${flow.name}] 不支持的运算 ${op}`); return; }
+  if (variable.type === 'int') next = Math.trunc(next);
+  setVariable(project, runtime, variable.id, next, { silent: true });
+  pushLog(runtime, 'action', `[${flow.name}] ${variable.name} ${op} ${delta} → ${variable.type === 'int' ? Math.trunc(next) : formatNumberValue(next, 2)}`);
+}
+
+/** 执行流程中的某个节点及其后续节点（DFS，深度上限 64 防止死循环） */
+export function runFlowNode(project: Project, runtime: RuntimeState, flow: Flow, nodeId: string, depth = 0): void {
+  if (depth > 64) {
+    pushLog(runtime, 'error', `[${flow.name}] 流程执行深度超过 64，可能存在循环连线，已中止`);
+    return;
+  }
+  const node = flow.nodes.find((n) => n.id === nodeId);
+  if (!node) return;
+  runtime.flowRuns[flow.id] = (runtime.flowRuns[flow.id] ?? 0) + 1;
+  const next = (port: 'out' | 'true' | 'false') => {
+    const edge = flow.edges.find((e) => e.from === nodeId && e.port === port);
+    if (edge) runFlowNode(project, runtime, flow, edge.to, depth + 1);
+  };
+  switch (node.type) {
+    case 'trigger':
+    case 'timer':
+      next('out');
+      return;
+    case 'condition': {
+      const variable = flowVariable(project, node.config.variableId);
+      if (!variable) { pushLog(runtime, 'error', `[${flow.name}] 条件节点「${node.name}」未绑定变量`); return; }
+      const ok = conditionResult(variable, runtime.vars[variable.id], node.config.op || '==', node.config.value ?? '');
+      pushLog(runtime, 'action', `[${flow.name}] 条件 ${variable.name} ${node.config.op || '=='} ${node.config.value ?? ''} → ${ok ? '是' : '否'}`);
+      next(ok ? 'true' : 'false');
+      return;
+    }
+    case 'set_var':
+      runSetVarNode(project, runtime, flow, node.config);
+      next('out');
+      return;
+    case 'set_text': {
+      const target = node.config.targetWidgetId ? findWidget(project, node.config.targetWidgetId) : null;
+      if (!target) { pushLog(runtime, 'error', `[${flow.name}] 修改文字失败：目标控件不存在`); next('out'); return; }
+      executeAction(project, runtime, { type: 'set_text', targetId: target.widget.id, text: node.config.text ?? '' });
+      next('out');
+      return;
+    }
+    case 'goto_page': {
+      const pageId = node.config.pageId || '';
+      if (!project.pages.some((p) => p.id === pageId)) { pushLog(runtime, 'error', `[${flow.name}] 跳转页面失败：页面不存在`); next('out'); return; }
+      executeAction(project, runtime, { type: 'goto_page', pageId });
+      next('out');
+      return;
+    }
+    case 'call_c': {
+      const fn = node.config.functionName ?? '';
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(fn)) { pushLog(runtime, 'error', `[${flow.name}] 非法 C 函数名：${fn}`); next('out'); return; }
+      executeAction(project, runtime, { type: 'call_c', functionName: fn });
+      next('out');
+      return;
+    }
+    case 'log':
+      pushLog(runtime, 'action', `[${flow.name}] ${node.config.message ?? ''}`);
+      next('out');
+      return;
+    case 'delay': {
+      const ms = Math.max(1, Math.round(node.config.delayMs ?? 100));
+      const edge = flow.edges.find((e) => e.from === nodeId && e.port === 'out');
+      pushLog(runtime, 'action', `[${flow.name}] 延时 ${ms} ms`);
+      if (edge) {
+        runtime.flowDelays.push({ id: ++runtime.flowDelaySeq, flowId: flow.id, nodeId: edge.to, dueMs: runtime.elapsedMs + ms });
+      }
+      return;
+    }
+    default:
+      return;
+  }
+}
+
+/** 控件触发事件时，启动匹配该控件与触发器类型的流程；返回启动的流程数 */
+export function triggerFlows(project: Project, runtime: RuntimeState, widgetId: string, trigger: string): number {
+  let started = 0;
+  for (const flow of project.flows ?? []) {
+    if (!flow.enabled) continue;
+    const triggers = flow.nodes.filter((n) => n.type === 'trigger' && n.config.widgetId === widgetId && (n.config.trigger || 'click') === trigger);
+    if (!triggers.length) continue;
+    pushLog(runtime, 'event', `流程「${flow.name}」触发（${triggerLabel(trigger)}）`);
+    for (const node of triggers) {
+      const edge = flow.edges.find((e) => e.from === node.id && e.port === 'out');
+      if (edge) runFlowNode(project, runtime, flow, edge.to);
+    }
+    started++;
+  }
+  return started;
+}
+
+/** 推进流程定时器与延时队列（由 tickRuntime 在非暂停状态下调用） */
+export function tickFlows(project: Project, runtime: RuntimeState): void {
+  for (const flow of project.flows ?? []) {
+    if (!flow.enabled) continue;
+    for (const node of flow.nodes) {
+      if (node.type !== 'timer') continue;
+      const key = `${flow.id}:${node.id}`;
+      const period = Math.max(10, Math.round(node.config.periodMs ?? 1000));
+      const last = runtime.flowTimerLast[key];
+      if (last === undefined) { runtime.flowTimerLast[key] = runtime.elapsedMs; continue; }
+      if (runtime.elapsedMs - last >= period) {
+        runtime.flowTimerLast[key] = runtime.elapsedMs;
+        const edge = flow.edges.find((e) => e.from === node.id && e.port === 'out');
+        if (edge) runFlowNode(project, runtime, flow, edge.to);
+      }
+    }
+  }
+  if (runtime.flowDelays.length) {
+    const due = runtime.flowDelays.filter((d) => d.dueMs <= runtime.elapsedMs);
+    if (due.length) {
+      runtime.flowDelays = runtime.flowDelays.filter((d) => d.dueMs > runtime.elapsedMs);
+      for (const d of due) {
+        const flow = (project.flows ?? []).find((f) => f.id === d.flowId);
+        if (flow && flow.enabled) runFlowNode(project, runtime, flow, d.nodeId);
+      }
+    }
+  }
 }
 
 function triggerLabel(t: string): string {
@@ -318,7 +559,7 @@ export function applyWidgetInput(project: Project, runtime: RuntimeState, widget
       let raw: string | number | boolean = 0;
       if (w.type === 'slider' || w.type === 'bar' || w.type === 'arc') raw = patch.value ?? 0;
       else if (w.type === 'switch' || w.type === 'checkbox') raw = !!patch.checked;
-      else if (w.type === 'dropdown') raw = patch.selectedIndex ?? 0;
+      else if (w.type === 'dropdown' || w.type === 'roller' || w.type === 'list') raw = patch.selectedIndex ?? 0;
       else if (w.type === 'textarea' || w.type === 'label' || w.type === 'button') raw = patch.text ?? '';
       else if (w.type === 'led') raw = !!patch.on;
       setVariable(project, runtime, variable.id, raw, { silent: true });
@@ -357,6 +598,13 @@ function pseudoRandom(seed: number): number {
 }
 
 export function autoVariableValue(v: UiVariable, t: number, index: number): VarValue {
+  if (v.simMode === 'csv' || v.simMode === 'expr') {
+    const raw = v.simMode === 'csv' ? csvReplayValue(v.csv, t) : (evalScript(v.script ?? '0', t) ?? 0);
+    if (v.type === 'int') return Math.round(raw);
+    if (v.type === 'float') return Math.round(raw * 1000) / 1000;
+    if (v.type === 'bool') return raw >= 0.5;
+    return formatNumberValue(raw, 1);
+  }
   const min = v.simMin;
   const max = v.simMax;
   const period = Math.max(0.1, v.simPeriod);
@@ -400,6 +648,7 @@ export function tickRuntime(project: Project, runtime: RuntimeState, dtSec: numb
       setVariable(project, runtime, v.id, next, { silent: true });
     }
   });
+  tickFlows(project, runtime);
 }
 
 export function resetRuntime(project: Project): RuntimeState {

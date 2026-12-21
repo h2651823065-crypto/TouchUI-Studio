@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import {
-  X, Play, Pause, StepForward, RotateCcw, Eraser, List, Braces, Layers, Terminal, MonitorPlay, Info,
+  X, Play, Pause, StepForward, RotateCcw, Eraser, List, Braces, Layers, Terminal, MonitorPlay, Info, Workflow, Cable,
 } from 'lucide-react';
 import { useEditor } from '../store/editorStore';
 import type { Page, Project, RuntimeWidgetState, SimLog, UiVariable, Widget, WidgetType } from '../types';
@@ -12,6 +12,12 @@ import {
   type RuntimeState,
 } from '../core/runtime';
 import { fontCssFamily } from '../core/assets';
+import { computePageLayout } from '../core/layout';
+import { resolveProjectColors, isTokenRef } from '../core/theme';
+import { qrMatrixFor } from '../core/qr';
+import { validateFlows, FLOW_NODE_META } from '../core/flows';
+import { buildSimRequest } from '../core/comm';
+import { tryParseExpr } from '../core/expr';
 
 /* ------------------------------ 样式辅助 ------------------------------ */
 function normHex(hex: string): string {
@@ -72,7 +78,10 @@ function widgetStateSummary(eff: Widget): string {
   if (t === 'slider' || t === 'bar' || t === 'arc') parts.push(`value=${eff.value ?? 0}`);
   else if (t === 'switch' || t === 'checkbox') parts.push(`checked=${eff.checked ? 'true' : 'false'}`);
   else if (t === 'led') parts.push(`on=${eff.on ? 'true' : 'false'}`);
-  else if (t === 'dropdown') parts.push(`index=${eff.selectedIndex ?? 0}`);
+  else if (t === 'dropdown' || t === 'roller' || t === 'list') parts.push(`index=${eff.selectedIndex ?? 0}`);
+  else if (t === 'table') parts.push(`表格 ${eff.rows ?? 0}×${eff.cols ?? 0}`);
+  else if (t === 'calendar') parts.push(`日期 ${eff.selectedDate ?? '-'}`);
+  else if (t === 'qrcode') parts.push(`"${(eff.text ?? '').slice(0, 24)}"`);
   else if (t === 'chart') parts.push('实时曲线');
   else if (t === 'textarea') parts.push(`text="${(eff.text ?? '').slice(0, 24)}"`);
   else if (t === 'image' || t === 'panel' || t === 'keypad') parts.push(eff.name);
@@ -89,6 +98,37 @@ const LOG_TAGS: Record<SimLog['kind'], string> = {
   error: '错误',
   system: '系统',
 };
+
+/* ------------------------------ 二维码画布 ------------------------------ */
+function QrCanvas({ text, width, height, dark, light }: { text: string; width: number; height: number; dark: string; light: string }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  const side = Math.max(21, Math.min(width, height));
+  useEffect(() => {
+    const canvas = ref.current;
+    if (!canvas) return;
+    const qr = qrMatrixFor(text);
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = Math.max(1, Math.round(side * dpr));
+    canvas.height = Math.max(1, Math.round(side * dpr));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = light;
+    ctx.fillRect(0, 0, side, side);
+    if (qr.size === 0) return;
+    const margin = 2;
+    const total = qr.size + margin * 2;
+    const cell = side / total;
+    ctx.fillStyle = dark;
+    for (let r = 0; r < qr.size; r++) {
+      for (let c = 0; c < qr.size; c++) {
+        if (!qr.modules[r][c]) continue;
+        ctx.fillRect(Math.floor((c + margin) * cell), Math.floor((r + margin) * cell), Math.ceil(cell), Math.ceil(cell));
+      }
+    }
+  }, [text, side, dark, light]);
+  return <canvas ref={ref} width={side} height={side} style={{ width: side, height: side, display: 'block' }} data-testid="pv-qrcode" />;
+}
 
 /* ------------------------------ 单个运行时控件 ------------------------------ */
 function RuntimeWidget({ project, runtime, widget, onChanged }: {
@@ -661,10 +701,223 @@ function RuntimeWidget({ project, runtime, widget, onChanged }: {
     );
   }
 
+  /* ---------- 表格 ---------- */
+  if (eff.type === 'table') {
+    const rows = Math.max(1, Math.min(64, Math.round(eff.rows ?? eff.tableData?.length ?? 2)));
+    const cols = Math.max(1, Math.min(16, Math.round(eff.cols ?? eff.tableData?.[0]?.length ?? 2)));
+    const data = eff.tableData ?? [];
+    const cellFs = Math.max(8, Math.min(eff.fontSize, 16));
+    return (
+      <div
+        {...common}
+        className={`pv-widget pv-table ${pointerInteractive ? 'interactive' : ''}`}
+        style={{
+          ...boxOf(eff),
+          display: 'grid',
+          gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
+          gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))`,
+          padding: 4,
+          ...interactiveStyle,
+        }}
+        {...pressHandlers}
+      >
+        {Array.from({ length: rows }).flatMap((_, r) =>
+          Array.from({ length: cols }).map((__, c) => {
+            let cell = data[r]?.[c] ?? '';
+            if (r === 0 && c === 0 && eff.text !== undefined) cell = eff.text;
+            return (
+              <div
+                key={`${r}-${c}`}
+                data-testid={`pv-table-${r}-${c}`}
+                style={{
+                  display: 'flex', alignItems: 'center', overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis',
+                  padding: '0 4px', fontFamily: fontStack(eff.fontFamily), fontSize: cellFs,
+                  color: eff.textColor, background: r === 0 ? withAlpha(eff.color || '#3b82f6', 18) : 'transparent',
+                  borderRight: c < cols - 1 ? `1px solid ${withAlpha(eff.borderColor || '#334155', 80)}` : 'none',
+                  borderBottom: r < rows - 1 ? `1px solid ${withAlpha(eff.borderColor || '#334155', 80)}` : 'none',
+                }}
+              >
+                {cell}
+              </div>
+            );
+          }),
+        )}
+      </div>
+    );
+  }
+
+  /* ---------- 日历 ---------- */
+  if (eff.type === 'calendar') {
+    const m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(eff.selectedDate || '');
+    const year = m ? Number(m[1]) : 2026;
+    const month = m ? Math.max(1, Math.min(12, Number(m[2]))) : 1;
+    const selDay = m ? Number(m[3]) : -1;
+    const firstDow = new Date(year, month - 1, 1).getDay();
+    const daysInMonth = new Date(year, month, 0).getDate();
+    const accent = eff.color || '#3b82f6';
+    const headerH = Math.max(24, eff.h * 0.16);
+    const weekH = Math.max(16, eff.h * 0.11);
+    const gridTop = headerH + weekH;
+    const cellW = eff.w / 7;
+    const cellH = Math.max(10, (eff.h - gridTop) / 6);
+    const fs = Math.max(8, Math.min(eff.fontSize, weekH - 4, 16));
+    const pad2 = (n: number) => String(n).padStart(2, '0');
+    const setDate = (y: number, mo: number, d: number) => {
+      if (locked) return;
+      const o = new Date(y, mo - 1, 1);
+      const nextMonth = o.getMonth() + 1;
+      const nextYear = o.getFullYear();
+      applyWidgetInput(project, runtime, widget.id, { selectedDate: `${nextYear}-${pad2(nextMonth)}-${pad2(d)}` });
+      onChanged();
+    };
+    return (
+      <div {...common} className={`pv-widget pv-calendar ${pointerInteractive ? 'interactive' : ''}`} style={{ ...boxOf(eff), ...interactiveStyle }} {...pressHandlers}>
+        <div style={{ height: headerH, display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 8px', fontFamily: fontStack(eff.fontFamily), fontSize: Math.max(10, fs + 1), color: eff.textColor }}>
+          <button type="button" className="pv-cal-nav" data-testid="pv-cal-prev" disabled={locked} onClick={(e) => { e.stopPropagation(); setDate(year, month - 1, 1); }}>‹</button>
+          <span>{year}年{month}月</span>
+          <button type="button" className="pv-cal-nav" data-testid="pv-cal-next" disabled={locked} onClick={(e) => { e.stopPropagation(); setDate(year, month + 1, 1); }}>›</button>
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0,1fr))', height: weekH }}>
+          {['日', '一', '二', '三', '四', '五', '六'].map((d) => (
+            <div key={d} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: Math.max(8, fs - 1), color: eff.textColor, opacity: 0.7, fontFamily: fontStack(eff.fontFamily) }}>{d}</div>
+          ))}
+        </div>
+        <div style={{ position: 'relative', height: Math.max(0, eff.h - gridTop), display: 'grid', gridTemplateColumns: 'repeat(7, minmax(0,1fr))', gridAutoRows: cellH }}>
+          {Array.from({ length: firstDow }).map((_, i) => <div key={`b${i}`} />)}
+          {Array.from({ length: daysInMonth }).map((_, i) => {
+            const day = i + 1;
+            const row = Math.floor((firstDow + i) / 7);
+            if (row > 5) return null;
+            const selected = day === selDay;
+            return (
+              <button
+                key={day}
+                type="button"
+                className={`pv-cal-day ${selected ? 'sel' : ''}`}
+                data-testid={`pv-cal-day-${day}`}
+                disabled={locked}
+                onClick={(e) => { e.stopPropagation(); setDate(year, month, day); }}
+                style={{
+                  display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: Math.max(8, Math.min(fs, cellH - 2)),
+                  fontFamily: fontStack(eff.fontFamily), color: selected ? '#ffffff' : eff.textColor, background: 'transparent', border: 'none', padding: 0,
+                }}
+              >
+                <span style={{ width: Math.max(14, Math.min(cellW, cellH) - 4), height: Math.max(14, Math.min(cellW, cellH) - 4), borderRadius: '50%', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', background: selected ? accent : 'transparent' }}>
+                  {day}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
+  /* ---------- 二维码 ---------- */
+  if (eff.type === 'qrcode') {
+    const lightHex = eff.bgOpacity > 0 ? eff.bgColor : '#ffffff';
+    const light = withAlpha(lightHex, eff.bgOpacity > 0 ? eff.bgOpacity : 100);
+    return (
+      <div
+        {...common}
+        className={`pv-widget pv-qrcode ${pointerInteractive ? 'interactive' : ''}`}
+        style={{
+          ...frame, display: 'flex', alignItems: 'center', justifyContent: 'center', background: light, borderRadius: eff.radius,
+          border: eff.borderWidth > 0 ? `${eff.borderWidth}px solid ${eff.borderColor}` : undefined,
+          ...(pointerInteractive ? { pointerEvents: 'auto', cursor: hasClick ? 'pointer' : 'default' } : {}),
+        }}
+        {...pressHandlers}
+      >
+        <QrCanvas text={eff.text || ''} width={eff.w} height={eff.h} dark={eff.textColor || '#0f172a'} light={light} />
+      </div>
+    );
+  }
+
+  /* ---------- 滚轮选择 ---------- */
+  if (eff.type === 'roller') {
+    const options = eff.options && eff.options.length ? eff.options : ['选项 1'];
+    const idx = Math.max(0, Math.min(options.length - 1, eff.selectedIndex ?? 0));
+    const rowH = Math.max(18, eff.fontSize + 12);
+    const visible = Math.max(1, Math.min(6, Math.round(eff.h / rowH)));
+    const half = Math.floor(visible / 2);
+    const rows: Array<{ oi: number; offset: number }> = [];
+    for (let k = 0; k < visible; k++) {
+      const oi = idx - half + k;
+      if (oi >= 0 && oi < options.length) rows.push({ oi, offset: k - half });
+    }
+    const select = (oi: number) => {
+      if (locked) return;
+      applyWidgetInput(project, runtime, widget.id, { selectedIndex: oi });
+      if (hasClick) fireEvent(project, runtime, widget.id, 'click');
+      onChanged();
+    };
+    return (
+      <div
+        {...common}
+        className="pv-widget pv-roller"
+        style={{ ...boxOf(eff), overflow: 'hidden', pointerEvents: 'auto', cursor: locked ? 'default' : 'pointer' }}
+      >
+        <div style={{ position: 'absolute', left: 4, right: 4, top: eff.h / 2 - rowH / 2, height: rowH, borderRadius: 4, background: eff.color || '#3b82f6' }} />
+        {rows.map(({ oi, offset }) => (
+          <div
+            key={oi}
+            data-testid={`pv-roller-opt-${oi}`}
+            onClick={() => select(oi)}
+            style={{
+              position: 'absolute', left: 0, right: 0, top: eff.h / 2 + offset * rowH - rowH / 2, height: rowH,
+              display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis',
+              color: offset === 0 ? '#ffffff' : eff.textColor, fontSize: eff.fontSize, fontFamily: fontStack(eff.fontFamily),
+              fontWeight: offset === 0 ? 600 : 400,
+            }}
+          >
+            {options[oi]}
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  /* ---------- 列表 ---------- */
+  if (eff.type === 'list') {
+    const items = eff.options && eff.options.length ? eff.options : ['项目 1'];
+    const sel = Math.max(0, Math.min(items.length - 1, eff.selectedIndex ?? 0));
+    const pad = 6;
+    const gap = 4;
+    const rowH = Math.max(18, (eff.h - pad * 2 - gap * Math.max(0, items.length - 1)) / items.length);
+    const select = (i: number) => {
+      if (locked) return;
+      applyWidgetInput(project, runtime, widget.id, { selectedIndex: i });
+      if (hasClick) fireEvent(project, runtime, widget.id, 'click');
+      onChanged();
+    };
+    return (
+      <div
+        {...common}
+        className="pv-widget pv-list"
+        style={{ ...boxOf(eff), padding: pad, display: 'flex', flexDirection: 'column', gap, overflow: 'hidden', pointerEvents: 'auto', cursor: locked ? 'default' : 'pointer' }}
+      >
+        {items.map((item, i) => (
+          <button
+            key={i}
+            type="button"
+            className={`pv-list-item ${i === sel ? 'sel' : ''}`}
+            data-testid={`pv-list-item-${i}`}
+            onClick={() => select(i)}
+            style={{
+              flex: '0 0 auto', height: rowH, border: 'none', borderRadius: 4, padding: '0 8px', textAlign: 'left', overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis',
+              background: i === sel ? (eff.color || '#3b82f6') : 'transparent', color: i === sel ? '#ffffff' : eff.textColor,
+              fontFamily: fontStack(eff.fontFamily), fontSize: eff.fontSize, cursor: locked ? 'default' : 'pointer',
+            }}
+          >
+            {item}
+          </button>
+        ))}
+      </div>
+    );
+  }
+
   return null;
 }
-
-/* ------------------------------ 调试面板 ------------------------------ */
 function LogPanel({ runtime }: { runtime: RuntimeState }) {
   const listRef = useRef<HTMLDivElement>(null);
   const count = runtime.logs.length;
@@ -691,6 +944,8 @@ const SIM_MODE_LABEL: Record<UiVariable['simMode'], string> = {
   sine: '正弦波',
   ramp: '斜坡',
   random: '随机',
+  csv: 'CSV 回放',
+  expr: '表达式脚本',
 };
 
 function ManualVarInput({ project, runtime, variable, onChanged }: {
@@ -790,6 +1045,24 @@ function VarsPanel({ project, runtime, onChanged }: { project: Project; runtime:
           </div>
         ))}
       </div>
+      {(project.variables.some((v) => v.simMode === 'expr' || v.simMode === 'csv')) && (
+        <div className="hint" style={{ marginTop: 8, lineHeight: 1.65, color: '#7c93b5', fontSize: 11 }}>
+          {project.variables.filter((v) => v.simMode === 'expr').map((v) => {
+            const parsed = tryParseExpr(v.script ?? '');
+            return (
+              <div key={v.id} data-testid={`sim-expr-${v.name}`}>
+                表达式 <b>{v.name}</b>：<code>{v.script || '(空)'}</code>
+                {parsed.error ? <span style={{ color: '#fbbf24' }}> ⚠ {parsed.error}</span> : null}
+              </div>
+            );
+          })}
+          {project.variables.filter((v) => v.simMode === 'csv').map((v) => (
+            <div key={v.id} data-testid={`sim-csv-${v.name}`}>
+              CSV <b>{v.name}</b>：{v.csv?.values?.length ?? 0} 个采样点 / {v.csv?.intervalMs ?? 1000} ms / {v.csv?.loop === false ? '单次' : '循环'}
+            </div>
+          ))}
+        </div>
+      )}
       <div className="hint" style={{ marginTop: 8, lineHeight: 1.65, color: '#5b6c84' }}>
         手动变量可直接在输入框中修改并触发绑定控件刷新（记录到日志）；带模拟数据的变量由仿真时钟自动驱动，不能手动改值。
       </div>
@@ -867,6 +1140,90 @@ function CallsPanel({ runtime }: { runtime: RuntimeState }) {
   );
 }
 
+function FlowsPanel({ project, runtime }: { project: Project; runtime: RuntimeState }) {
+  const flows = project.flows ?? [];
+  const issues = validateFlows(project);
+  return (
+    <div data-testid="sim-flows">
+      <div className="pv-section-title">逻辑流程 <span>{flows.length} 个</span></div>
+      {flows.length === 0 && <div className="empty-state">当前工程还没有逻辑流程。可在顶部「工具 → 逻辑流程」中用节点画布配置触发、条件、变量运算、页面跳转等。</div>}
+      <div className="var-monitor">
+        {flows.map((f) => (
+          <div className="var-row" key={f.id} data-testid={`sim-flow-${f.id}`}>
+            <span className="vname" style={{ flex: 1, width: 'auto' }} title={f.name}>{f.name}</span>
+            <span className="badge" style={{ background: f.enabled ? 'rgba(34,197,94,0.18)' : 'rgba(148,163,184,0.16)', color: f.enabled ? '#86efac' : '#94a3b8', borderColor: f.enabled ? 'rgba(34,197,94,0.4)' : 'rgba(148,163,184,0.35)' }}>
+              {f.enabled ? '启用' : '停用'}
+            </span>
+            <span className="vval" style={{ fontSize: 10.5, color: '#94a3b8', fontFamily: 'Consolas, monospace' }}>
+              {f.nodes.length} 节点 · 执行 {runtime.flowRuns[f.id] ?? 0} 次
+            </span>
+          </div>
+        ))}
+      </div>
+      {issues.length > 0 && (
+        <div className="warn-list" style={{ marginTop: 10 }}>
+          {issues.map((msg, i) => (
+            <div className="warn-item" key={i} style={{ color: '#fbbf24', background: 'rgba(245,158,11,0.08)', borderColor: 'rgba(245,158,11,0.3)' }}>
+              <Info size={13} style={{ flex: '0 0 auto', marginTop: 1 }} />
+              <span>{msg}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      {flows.length > 0 && (
+        <div className="hint" style={{ marginTop: 8, lineHeight: 1.65, color: '#5b6c84' }}>
+          流程在仿真与导出代码中行为一致：节点按连线执行，条件节点走「是 / 否」分支，延时节点在 LVGL 端用一次性 lv_timer 实现。节点类型：{Object.values(FLOW_NODE_META).map((m) => m.label).join(' / ')}。
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CommPanel({ project }: { project: Project }) {
+  const conns = project.comm?.connections ?? [];
+  const mapped = project.variables.filter((v) => !!v.comm);
+  return (
+    <div data-testid="sim-comm">
+      <div className="pv-section-title">通信连接 <span>{conns.length} 个</span></div>
+      {conns.length === 0 && <div className="empty-state">还没有通信连接。可在顶部「工具 → 通信配置」中添加 Modbus RTU/TCP、UART 或 CAN 连接，并为变量配置寄存器映射。</div>}
+      <div className="var-monitor">
+        {conns.map((c) => (
+          <div className="var-row" key={c.id}>
+            <span className="vname" style={{ flex: 1, width: 'auto' }}>{c.name}</span>
+            <span className="vtype">{c.protocol}</span>
+            <span className="vval" style={{ fontSize: 10.5, color: '#94a3b8' }}>
+              {c.protocol === 'modbus_rtu' ? `从站 ${c.slaveId ?? 1} · ${c.baudRate ?? 9600} bps`
+                : c.protocol === 'modbus_tcp' ? `${c.host ?? '-'}:${c.port ?? 502} · Unit ${c.slaveId ?? 1}`
+                  : c.protocol === 'can' ? `${c.canBitrate ?? 500000} bps` : `${c.baudRate ?? 115200} bps`}
+            </span>
+          </div>
+        ))}
+      </div>
+      <div className="pv-section-title" style={{ marginTop: 12 }}>变量寄存器映射与请求帧预览 <span>{mapped.length} 个变量</span></div>
+      {mapped.length === 0 && <div className="empty-state">尚无变量配置通信映射。在左侧「变量」中编辑变量，选择连接与寄存器地址后即可在此看到请求帧。</div>}
+      <div className="var-monitor">
+        {mapped.map((v) => {
+          const conn = conns.find((c) => c.id === v.comm?.connectionId);
+          const frame = v.comm ? buildSimRequest(conn, v.comm, v) : null;
+          const regLabel = ({ holding: '保持寄存器', input: '输入寄存器', coil: '线圈', discrete: '离散输入' } as Record<string, string>)[v.comm?.register ?? 'holding'];
+          return (
+            <div className="var-row" key={v.id} style={{ flexWrap: 'wrap' }}>
+              <span className="vname" style={{ flex: 1, width: 'auto' }}>{v.name}</span>
+              <span className="vtype">{regLabel} {v.comm?.address}</span>
+              <span className="vval" style={{ fontSize: 10.5, color: frame?.hex ? '#86efac' : '#94a3b8', fontFamily: 'Consolas, monospace', width: '100%', whiteSpace: 'normal', wordBreak: 'break-all' }}>
+                {frame ? `${frame.label}${frame.hex ? ' · ' + frame.hex : ''}` : '连接不存在'}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+      <div className="hint" style={{ marginTop: 8, lineHeight: 1.65, color: '#5b6c84' }}>
+        仿真器只预览 Modbus 请求帧，不实际打开串口 / 网口或发送数据。导出工程的 <code>ui_comm.c</code> 提供相同的帧构造、CRC16 与响应解析，串口 / 网口 / CAN 收发需在你的 BSP 中实现。
+      </div>
+    </div>
+  );
+}
+
 /* ------------------------------ 预览主体 ------------------------------ */
 export default function PreviewSimulator() {
   const project = useEditor((s) => s.project);
@@ -877,7 +1234,10 @@ export default function PreviewSimulator() {
 
   const [, setFrame] = useState(0);
   const force = useCallback(() => setFrame((f) => (f + 1) % 1000000), []);
-  const [debugTab, setDebugTab] = useState<'log' | 'vars' | 'widgets' | 'calls'>('log');
+  const [debugTab, setDebugTab] = useState<'log' | 'vars' | 'widgets' | 'calls' | 'flows' | 'comm'>('log');
+
+  // 设计令牌解析为静态颜色后的工程副本（仅用于显示；运行时事件仍使用同一批控件 ID）
+  const resolvedProject = useMemo(() => resolveProjectColors(project), [project]);
 
   const colRef = useRef<HTMLDivElement>(null);
   const [avail, setAvail] = useState({ w: 900, h: 560 });
@@ -935,13 +1295,26 @@ export default function PreviewSimulator() {
   };
 
   const dims = screenDims(project.screen);
-  const page: Page | undefined = project.pages.find((p) => p.id === runtime.pageId) ?? project.pages[0];
+  const page: Page | undefined = resolvedProject.pages.find((p) => p.id === runtime.pageId) ?? resolvedProject.pages[0];
+  // 自动布局：容器先渲染，子控件按 Flex / Grid 计算后的屏幕坐标渲染
+  const renderWidgets = useMemo(() => {
+    if (!page) return [];
+    const layout = computePageLayout(page);
+    const isContainer = (w: Widget) => w.type === 'panel' && !!w.layout && w.layout.type !== 'none';
+    const ordered = [...page.widgets.filter(isContainer), ...page.widgets.filter((w) => !isContainer(w))];
+    return ordered.map((w) => {
+      const r = layout.rects.get(w.id);
+      return r ? { ...w, x: r.x, y: r.y } : w;
+    });
+  }, [page]);
   const scale = Math.max(0.25, Math.min(1.6, Math.min((avail.w - 72) / dims.width, (avail.h - 110) / dims.height)));
   const tabCounts = {
     log: runtime.logs.length,
     vars: project.variables.length,
     widgets: page?.widgets.length ?? 0,
     calls: Object.keys(runtime.callCounts).length,
+    flows: project.flows?.length ?? 0,
+    comm: project.variables.filter((v) => !!v.comm).length,
   };
 
   return (
@@ -978,8 +1351,8 @@ export default function PreviewSimulator() {
               style={{ width: dims.width, height: dims.height, transform: `scale(${scale})`, background: page?.background ?? '#000000' }}
               onContextMenu={(e) => e.preventDefault()}
             >
-              {(page?.widgets ?? []).map((w) => (
-                <RuntimeWidget key={w.id} project={project} runtime={runtime} widget={w} onChanged={force} />
+              {renderWidgets.map((w) => (
+                <RuntimeWidget key={w.id} project={resolvedProject} runtime={runtime} widget={w} onChanged={force} />
               ))}
             </div>
           </div>
@@ -1006,12 +1379,20 @@ export default function PreviewSimulator() {
             <button className={`debug-tab ${debugTab === 'calls' ? 'active' : ''}`} onClick={() => setDebugTab('calls')} data-testid="debug-tab-calls">
               <Terminal size={13} /> 调用统计 <span style={{ opacity: 0.65 }}>{tabCounts.calls}</span>
             </button>
+            <button className={`debug-tab ${debugTab === 'flows' ? 'active' : ''}`} onClick={() => setDebugTab('flows')} data-testid="debug-tab-flows">
+              <Workflow size={13} /> 流程 <span style={{ opacity: 0.65 }}>{tabCounts.flows}</span>
+            </button>
+            <button className={`debug-tab ${debugTab === 'comm' ? 'active' : ''}`} onClick={() => setDebugTab('comm')} data-testid="debug-tab-comm">
+              <Cable size={13} /> 通信 <span style={{ opacity: 0.65 }}>{tabCounts.comm}</span>
+            </button>
           </div>
           <div className="debug-body">
             {debugTab === 'log' && <LogPanel runtime={runtime} />}
-            {debugTab === 'vars' && <VarsPanel project={project} runtime={runtime} onChanged={force} />}
-            {debugTab === 'widgets' && <WidgetsPanel project={project} runtime={runtime} />}
+            {debugTab === 'vars' && <VarsPanel project={resolvedProject} runtime={runtime} onChanged={force} />}
+            {debugTab === 'widgets' && <WidgetsPanel project={resolvedProject} runtime={runtime} />}
             {debugTab === 'calls' && <CallsPanel runtime={runtime} />}
+            {debugTab === 'flows' && <FlowsPanel project={project} runtime={runtime} />}
+            {debugTab === 'comm' && <CommPanel project={project} />}
           </div>
         </div>
       </div>

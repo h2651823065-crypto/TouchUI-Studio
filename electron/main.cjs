@@ -196,7 +196,7 @@ function buildMenu() {
       label: '帮助',
       submenu: [
         { label: '关于 TouchUI Studio', click: () => dialog.showMessageBox(mainWindow, {
-          type: 'info', title: '关于 TouchUI Studio', message: 'TouchUI Studio 1.0.0',
+          type: 'info', title: '关于 TouchUI Studio', message: `TouchUI Studio ${app.getVersion()}`,
           detail: `嵌入式触摸屏可视化 UI 设计器（LVGL 8.3 代码生成）\nElectron ${process.versions.electron} / Chromium ${process.versions.chrome}\n用户数据目录：${app.getPath('userData')}\n导出目录：${resolveExportsDir()}`,
         }) },
       ],

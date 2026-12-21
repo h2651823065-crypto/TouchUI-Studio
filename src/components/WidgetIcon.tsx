@@ -1,5 +1,5 @@
 import type { WidgetType } from '../types';
-import { Type, MousePointerClick, Image, ToggleRight, SlidersHorizontal, BarChart3, Gauge, CircleDot, Hash, ChevronDown, CheckSquare, PanelTop, LineChart, TextCursorInput, Keyboard } from 'lucide-react';
+import { Type, MousePointerClick, Image, ToggleRight, SlidersHorizontal, BarChart3, Gauge, CircleDot, Hash, ChevronDown, CheckSquare, PanelTop, LineChart, TextCursorInput, Keyboard, Table2, CalendarDays, QrCode, ChevronsUpDown, List } from 'lucide-react';
 
 export function WidgetTypeIcon({ type, size = 15 }: { type: WidgetType; size?: number }) {
   const p = { size, strokeWidth: 1.8 };
@@ -19,6 +19,11 @@ export function WidgetTypeIcon({ type, size = 15 }: { type: WidgetType; size?: n
     case 'chart': return <LineChart {...p} />;
     case 'textarea': return <TextCursorInput {...p} />;
     case 'keypad': return <Keyboard {...p} />;
+    case 'table': return <Table2 {...p} />;
+    case 'calendar': return <CalendarDays {...p} />;
+    case 'qrcode': return <QrCode {...p} />;
+    case 'roller': return <ChevronsUpDown {...p} />;
+    case 'list': return <List {...p} />;
     default: return <SquareFallback size={size} />;
   }
 }

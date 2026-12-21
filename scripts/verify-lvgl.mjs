@@ -2,7 +2,9 @@
  * verify-lvgl.mjs —— 用真实 LVGL 8.3.11 源码编译并运行 TouchUI Studio 导出的 C 工程（PC 宿主端验证）
  *
  * 用法：
- *   node scripts/verify-lvgl.mjs [exports/example-export.zip]
+ *   node scripts/verify-lvgl.mjs [导出 ZIP] [--harness 测试入口.c] [--case 用例目录名] [--result 结果 JSON 路径] [--syntax-only]
+ *   默认：exports/example-export.zip + scripts/lvgl_harness_example.c + case-example
+ *   --syntax-only：只对生成的 C 源文件做真实 LVGL 头文件下的语法/语义检查（用于模板工程编译冒烟，不链接运行）
  *
  * 流程：
  *   1. 用宿主 GCC 把 vendor/lvgl-8.3.11/src 下全部 192 个 .c 编译为静态库 exports/build-lvgl/liblvgl_host.a（带缓存）。
@@ -19,13 +21,22 @@ import { spawn, spawnSync } from 'node:child_process';
 import JSZip from 'jszip';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const ZIP_PATH = path.resolve(ROOT, process.argv[2] || 'exports/example-export.zip');
+const RAW_ARGS = process.argv.slice(2);
+function argValue(flag, fallback) {
+  const i = RAW_ARGS.indexOf(flag);
+  return i >= 0 && RAW_ARGS[i + 1] ? RAW_ARGS[i + 1] : fallback;
+}
+const POSITIONAL = RAW_ARGS.filter((a, i) => !a.startsWith('--') && !(i > 0 && RAW_ARGS[i - 1].startsWith('--')));
+const ZIP_PATH = path.resolve(ROOT, POSITIONAL[0] || 'exports/example-export.zip');
 const LVGL_DIR = path.join(ROOT, 'vendor', 'lvgl-8.3.11');
 const BUILD_DIR = path.join(ROOT, 'exports', 'build-lvgl');
-const CASE_DIR = path.join(BUILD_DIR, 'case-example');
+const CASE_NAME = argValue('--case', 'case-example');
+const CASE_DIR = path.join(BUILD_DIR, CASE_NAME);
 const LIB_PATH = path.join(BUILD_DIR, 'liblvgl_host.a');
 const OBJ_DIR = path.join(BUILD_DIR, 'obj');
-const HARNESS = path.join(ROOT, 'scripts', 'lvgl_harness_example.c');
+const HARNESS = path.resolve(ROOT, argValue('--harness', 'scripts/lvgl_harness_example.c'));
+const RESULT_PATH = path.resolve(ROOT, argValue('--result', path.join('exports', 'build-lvgl', 'verify-lvgl-result.json')));
+const SYNTAX_ONLY = RAW_ARGS.includes('--syntax-only');
 
 const LV_CONF = `/* 仅用于 PC 端验证编译的 lv_conf.h（由 scripts/verify-lvgl.mjs 生成） */
 #ifndef LV_CONF_H
@@ -84,6 +95,13 @@ const LV_CONF = `/* 仅用于 PC 端验证编译的 lv_conf.h（由 scripts/veri
 #define LV_USE_CHART 1
 #define LV_USE_TEXTAREA 1
 #define LV_USE_KEYBOARD 1
+#define LV_USE_ROLLER 1
+#define LV_USE_TABLE 1
+#define LV_USE_CALENDAR 1
+#define LV_USE_CALENDAR_HEADER_ARROW 1
+#define LV_USE_CALENDAR_HEADER_DROPDOWN 1
+#define LV_USE_LIST 1
+#define LV_USE_QRCODE 1
 
 #define LV_USE_THEME_DEFAULT 1
 #define LV_THEME_DEFAULT_DARK 1
@@ -143,7 +161,7 @@ async function compilePool(jobs, concurrency) {
 async function ensureLvglLibrary() {
   fs.mkdirSync(BUILD_DIR, { recursive: true });
   fs.writeFileSync(path.join(BUILD_DIR, 'lv_conf.h'), LV_CONF);
-  const hash = crypto.createHash('sha1').update(LV_CONF).update('v3').digest('hex');
+  const hash = crypto.createHash('sha1').update(LV_CONF).update('v4').digest('hex');
   const hashFile = path.join(BUILD_DIR, '.lvconf.sha1');
   if (fs.existsSync(LIB_PATH) && fs.existsSync(hashFile) && fs.readFileSync(hashFile, 'utf8') === hash) {
     console.log('[1/4] 复用已编译的 LVGL 8.3.11 静态库（liblvgl_host.a）');
@@ -187,6 +205,8 @@ async function main() {
   })();
   console.log(`LVGL 源码版本: ${lvVersion}（vendor/lvgl-8.3.11）`);
   console.log(`待验证导出包: ${path.relative(ROOT, ZIP_PATH)}（${(fs.statSync(ZIP_PATH).size / 1024).toFixed(1)} KB）`);
+  console.log(`测试入口: ${SYNTAX_ONLY ? '(仅语法检查)' : path.relative(ROOT, HARNESS)}；用例目录: ${path.relative(ROOT, CASE_DIR)}`);
+  if (!SYNTAX_ONLY && !fs.existsSync(HARNESS)) throw new Error(`找不到测试入口：${HARNESS}`);
 
   await ensureLvglLibrary();
 
@@ -207,9 +227,42 @@ async function main() {
     if (name.endsWith('.c') && name.startsWith('TouchUI/')) generatedC.push(outPath);
   }
   const mainC = path.join(CASE_DIR, 'main.c');
-  fs.copyFileSync(HARNESS, mainC);
-  console.log(`      导出文件 ${fileCount} 个，其中生成的 C 源文件 ${generatedC.length} 个；测试入口 scripts/lvgl_harness_example.c`);
+  if (!SYNTAX_ONLY) fs.copyFileSync(HARNESS, mainC);
+  console.log(`      导出文件 ${fileCount} 个，其中生成的 C 源文件 ${generatedC.length} 个${SYNTAX_ONLY ? '' : `；测试入口 ${path.relative(ROOT, HARNESS)}`}`);
   if (!generatedC.some((f) => f.endsWith('ui.c'))) throw new Error('导出包中缺少 TouchUI/ui.c');
+
+  if (SYNTAX_ONLY) {
+    console.log('[3/4] 用真实 LVGL 8.3.11 头文件检查每个生成 C 源文件的语法/语义（-fsyntax-only -Wall）…');
+    let bad = 0;
+    for (const src of generatedC) {
+      const r = run('gcc', [
+        '-std=c99', '-fsyntax-only', '-Wall', '-Wno-unused-parameter', '-Wno-unused-variable',
+        '-DLV_CONF_INCLUDE_SIMPLE',
+        '-I', CASE_DIR, '-I', path.join(CASE_DIR, 'TouchUI'), '-I', BUILD_DIR,
+        '-isystem', LVGL_DIR, src,
+      ]);
+      if (r.status !== 0) {
+        bad++;
+        console.error(`  ✘ ${path.relative(CASE_DIR, src)}\n${(r.stderr || '').slice(0, 2000)}`);
+      } else if (r.stderr && r.stderr.trim()) {
+        console.log(`  ⚠ ${path.relative(CASE_DIR, src)} 有警告：\n${r.stderr.trim().split('\n').slice(0, 8).map((l) => '      ' + l).join('\n')}`);
+      }
+    }
+    if (bad > 0) throw new Error(`模板工程有 ${bad} 个 C 源文件未通过语法检查`);
+    console.log(`      ${generatedC.length} 个生成 C 源文件全部通过语法/语义检查`);
+    console.log('✔ LVGL 8.3.11 头文件下的生成代码语法检查通过（仅编译检查，未链接运行）');
+    fs.mkdirSync(path.dirname(RESULT_PATH), { recursive: true });
+    fs.writeFileSync(RESULT_PATH, JSON.stringify({
+      date: new Date().toISOString(),
+      gcc: (run('gcc', ['--version']).stdout || '').split('\n')[0],
+      lvglVersion: lvVersion,
+      mode: 'syntax-only（仅语法检查，未链接运行）',
+      zip: path.basename(ZIP_PATH),
+      zipBytes: zipBuf.length,
+      generatedCFiles: generatedC.length,
+    }, null, 2));
+    return;
+  }
 
   console.log('[3/4] 编译生成的 C 代码 + 测试入口（-std=c99 -O1 -Wall）…');
   const exePath = path.join(CASE_DIR, 'verify-lvgl.exe');
@@ -233,7 +286,7 @@ async function main() {
   }
   console.log(`      编译链接成功：${path.relative(ROOT, exePath)}（${(fs.statSync(exePath).size / 1024).toFixed(0)} KB）`);
 
-  console.log('[4/4] 运行生成程序（真实 LVGL 初始化、创建 3 个页面、渲染、事件、变量绑定、导航）…\n');
+  console.log('[4/4] 运行生成程序（真实 LVGL 初始化、创建页面、渲染、事件/流程/回放/通信断言）…\n');
   const runRes = run(exePath, [], { cwd: CASE_DIR, env: { ...process.env, PATH: path.dirname(process.execPath) + ';' + process.env.PATH } });
   console.log(runRes.stdout || '');
   if (runRes.stderr) console.log('STDERR:', runRes.stderr);
@@ -241,11 +294,14 @@ async function main() {
     throw new Error(`运行时验证失败：${runRes.stdout || runRes.stderr || `exit ${runRes.status}`}`);
   }
   console.log('✔ LVGL 8.3.11 真实源码编译 + 运行时验证全部通过');
-  fs.writeFileSync(path.join(BUILD_DIR, 'verify-lvgl-result.json'), JSON.stringify({
+  fs.mkdirSync(path.dirname(RESULT_PATH), { recursive: true });
+  fs.writeFileSync(RESULT_PATH, JSON.stringify({
     date: new Date().toISOString(),
     gcc: (run('gcc', ['--version']).stdout || '').split('\n')[0],
     lvglVersion: lvVersion,
     zip: path.basename(ZIP_PATH),
+    harness: path.relative(ROOT, HARNESS),
+    mode: 'compile-and-run',
     zipBytes: zipBuf.length,
     generatedCFiles: generatedC.length,
     output: runRes.stdout,

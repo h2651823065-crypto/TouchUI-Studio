@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { ReactNode } from 'react';
 import {
-  X, FilePlus, Factory, FolderOpen, Download, RefreshCw, AlertTriangle, Info, CheckCircle2,
-  Save, Trash2, RotateCcw, Code2, History, Keyboard, Monitor, Plus, FileJson,
+  FilePlus, FolderOpen, Download, RefreshCw, AlertTriangle, Info, CheckCircle2,
+  Save, Trash2, RotateCcw, Code2, History, Keyboard, Monitor, Plus, FileJson, Library,
 } from 'lucide-react';
 import { useEditor, validateCurrentProject } from '../store/editorStore';
 import type { ExportFile, ExportResult, Project, ScreenConfig, UserCode } from '../types';
@@ -16,6 +15,13 @@ import { loadProjectText } from '../core/fileOps';
 import { buildExportZip, downloadBlob } from '../core/exportProject';
 import { getDesktop } from '../core/desktop';
 import { formatBytes } from '../core/codegen/util';
+import ModalShell from './ModalShell';
+import FlowsModal from './FlowsModal';
+import ThemesModal from './ThemesModal';
+import CommModal from './CommModal';
+import AiModal from './AiModal';
+import TemplatesModal from './TemplatesModal';
+import { PROJECT_TEMPLATES } from '../core/projectTemplates';
 
 function fmtTime(iso: string | null | undefined): string {
   if (!iso) return '-';
@@ -25,41 +31,10 @@ function fmtTime(iso: string | null | undefined): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
-function ModalShell({ kind, title, sub, icon, size = 'normal', footer, children, onClose }: {
-  kind: string;
-  title: string;
-  sub?: string;
-  icon?: ReactNode;
-  size?: 'normal' | 'wide' | 'narrow';
-  footer?: ReactNode;
-  children: ReactNode;
-  onClose: () => void;
-}) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
-  return (
-    <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className={`modal ${size === 'wide' ? 'wide' : size === 'narrow' ? 'narrow' : ''}`} role="dialog" aria-modal="true" data-testid={`modal-${kind}`}>
-        <div className="modal-header">
-          <div>
-            <div className="modal-title">{icon}{title}</div>
-            {sub && <div className="modal-sub">{sub}</div>}
-          </div>
-          <button className="mini-btn" title="关闭 (Esc)" onClick={onClose} data-testid="modal-close"><X size={17} /></button>
-        </div>
-        <div className="modal-body">{children}</div>
-        {footer && <div className="modal-footer">{footer}</div>}
-      </div>
-    </div>
-  );
-}
-
 /* ============================== 新建工程 ============================== */
 function NewProjectModal({ onClose }: { onClose: () => void }) {
   const newProject = useEditor((s) => s.newProject);
+  const openModal = useEditor((s) => s.openModal);
   const toast = useEditor((s) => s.toast);
   const [kind, setKind] = useState<'blank' | 'example'>('blank');
   const [name, setName] = useState('我的触摸屏工程');
@@ -142,13 +117,24 @@ function NewProjectModal({ onClose }: { onClose: () => void }) {
           <div className="t-name">工业电机控制面板（内置示例）</div>
           <div className="t-desc">3 个页面 · 温度/转速仪表/实时曲线 · 启停/报警逻辑 · 11 个变量与触摸事件</div>
         </button>
-        <div className="template-card" style={{ cursor: 'default', opacity: 0.62 }} aria-disabled="true">
-          <div className="template-thumb" style={{ background: 'repeating-linear-gradient(45deg,#0f172a,#0f172a 8px,#131f33 8px,#131f33 16px)' }}>
-            <span className="badge">规划中</span>
+        <button className="template-card" onClick={() => openModal('templates')} data-testid="newproject-templates">
+          <div className="template-thumb" style={{ background: 'linear-gradient(135deg,#131b35,#1f2a4d)' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, width: '100%' }}>
+              <div style={{ display: 'flex', gap: 4 }}>
+                <span style={{ flex: 1, height: 9, borderRadius: 3, background: '#1d4ed8' }} />
+                <span style={{ flex: 1, height: 9, borderRadius: 3, background: '#14532d' }} />
+                <span style={{ flex: 1, height: 9, borderRadius: 3, background: '#78350f' }} />
+              </div>
+              <div style={{ display: 'flex', gap: 4 }}>
+                <span style={{ flex: 1, borderRadius: 3, background: '#14304a', height: 22 }} />
+                <span style={{ width: 26, borderRadius: 3, background: '#0e7490' }} />
+                <span style={{ width: 22, borderRadius: 3, background: '#ffffff' }} />
+              </div>
+            </div>
           </div>
-          <div className="t-name">更多工业模板（未实现）</div>
-          <div className="t-desc">恒温箱、变频器、充电桩等模板库属于后续路线图内容，当前版本不提供</div>
-        </div>
+          <div className="t-name">内置模板库（{PROJECT_TEMPLATES.length} 个模板）</div>
+          <div className="t-desc">恒温箱 / 变频器 / 充电桩：自动布局、逻辑流程、主题令牌、Modbus 映射与变量回放，点击查看并一键应用</div>
+        </button>
       </div>
 
       <div className="form-stack">
@@ -838,7 +824,7 @@ function AboutModal({ onClose }: { onClose: () => void }) {
     <ModalShell
       kind="about"
       title="关于 TouchUI Studio"
-      sub="嵌入式触摸屏可视化 UI 设计与 LVGL 8.3 代码生成平台 · v1.0.0"
+      sub="嵌入式触摸屏可视化 UI 设计与 LVGL 8.3 代码生成平台 · v1.1.0"
       icon={<Info size={17} />}
       onClose={onClose}
       footer={<><div className="left">目标硬件示例：STM32 + 4.3 寸 TFTLCD（800×480 / 480×272，RGB565）</div><button className="btn primary" onClick={onClose}>关闭</button></>}
@@ -846,16 +832,19 @@ function AboutModal({ onClose }: { onClose: () => void }) {
       <div className="form-stack" style={{ fontSize: 12.5, lineHeight: 1.8, color: 'var(--text-2)' }}>
         <div>
           <b style={{ color: 'var(--text)' }}>TouchUI Studio</b> 是一个运行在浏览器 / Windows 桌面（Electron）中的可视化嵌入式 HMI 设计工具：
-          在画布上拖拽布局 15 类控件，像搭积木一样配置变量绑定与触摸事件，在实时仿真器中验证交互与模拟传感器数据，最后一键导出可在 LVGL 8.3 上编译运行的 C 语言工程。
+          在画布上拖拽布局 20 类控件（含表格、日历、二维码、滚轮、列表），像搭积木一样配置变量绑定、触摸事件与逻辑流程，
+          使用设计令牌主题与 Flex / Grid 自动布局，在实时仿真器中验证交互、CSV / 表达式数据回放与流程执行，
+          最后一键导出可在 LVGL 8.3 上编译运行的 C 语言工程（含 Modbus RTU/TCP 帧编解码模块）。
         </div>
         <div className="table-scroll">
           <table className="data-table">
             <tbody>
               <tr><td style={{ width: 150 }}>当前工程</td><td>{project.name}（{sum.pages} 页 · {sum.widgets} 控件 · {sum.variables} 变量 · {sum.assets} 素材）</td></tr>
-              <tr><td>前端技术栈</td><td>React 18 · TypeScript 5.7 · Vite 6 · Konva / react-konva · Zustand · Immer · Zod · JSZip · opentype.js</td></tr>
+              <tr><td>前端技术栈</td><td>React 18 · TypeScript 5.7 · Vite 6 · Konva / react-konva · Zustand · Immer · Zod · JSZip · opentype.js · qrcode-generator</td></tr>
               <tr><td>目标 GUI 库</td><td>LVGL 8.3（项目内置真实源码 vendor/lvgl-8.3.11 用于编译验证）</td></tr>
-              <tr><td>代码生成</td><td>ui.c / ui.h / ui_events.* / ui_variables.* / ui_user.* / screens/* / images/* / fonts/* / port/* / README.md</td></tr>
-              <tr><td>仿真器</td><td>浏览器内事件驱动运行时：页面切换、变量双向绑定、8 种动作、模拟传感器（正弦/斜坡/随机）、事件日志与变量监控</td></tr>
+              <tr><td>代码生成</td><td>ui.c / ui.h / ui_theme.h / ui_events.* / ui_variables.* / ui_flows.* / ui_replay.* / ui_comm.* / ui_user.* / screens/* / images/* / fonts/* / port/* / README.md</td></tr>
+              <tr><td>仿真器</td><td>浏览器内事件驱动运行时：页面切换、变量双向绑定、8 种动作、模拟传感器与 CSV/表达式回放、逻辑流程、流程与通信调试面板、事件日志</td></tr>
+              <tr><td>AI 助手</td><td>自带 API Key 接入 OpenAI 兼容接口（Key 仅保存在本机浏览器 localStorage，不写入工程与导出包）</td></tr>
             </tbody>
           </table>
         </div>
@@ -864,8 +853,8 @@ function AboutModal({ onClose }: { onClose: () => void }) {
             <Info size={14} style={{ flex: '0 0 auto', marginTop: 1 }} />
             <span>
               <b>能力边界（如实说明）</b>：导出的 C 代码已在 PC 上用真实 LVGL 8.3.11 源码编译验证，并用 ARM GCC 交叉编译验证；
-              但 LCD 驱动、触摸读取、Flash 下载与真实 MCU 时序需要你在目标板上按 port/ 模板与 README 移植后实机验证。
-              逻辑节点图（Node-RED 式）、AI 辅助、插件市场、组件变体、自动布局、LVGL 9.x 等属于后续规划，当前版本未提供，也不会放置无功能的占位按钮。
+              但 LCD 驱动、触摸读取、Flash 下载、通信硬件驱动与真实 MCU 时序需要你在目标板上按 port/ 模板与 README 移植后实机验证。
+              LVGL 9.x、SQLite 持久化、插件市场 / 在线模板市场、代码签名未在本版本实现；AI 助手需要自备可用的 API Key。
             </span>
           </div>
         </div>
@@ -887,6 +876,11 @@ export default function ModalHost() {
     case 'usercode': return <UserCodeModal onClose={closeModal} />;
     case 'shortcuts': return <ShortcutsModal onClose={closeModal} />;
     case 'about': return <AboutModal onClose={closeModal} />;
+    case 'flows': return <FlowsModal onClose={closeModal} />;
+    case 'themes': return <ThemesModal onClose={closeModal} />;
+    case 'comm': return <CommModal onClose={closeModal} />;
+    case 'ai': return <AiModal onClose={closeModal} />;
+    case 'templates': return <TemplatesModal onClose={closeModal} />;
     default: return null;
   }
 }

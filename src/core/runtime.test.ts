@@ -113,6 +113,7 @@ function buildProject(): Project {
     schemaVersion: 1, id: 'p', name: 'runtime-test', createdAt: '', updatedAt: '',
     screen: { preset: '800x480', baseWidth: 800, baseHeight: 480, orientation: 'landscape', colorFormat: 'RGB565' },
     pages: [page1, page2], variables: vars, assets: [], userCode: { c: '// test', h: '' }, startPageId: 'page1',
+    themes: [], activeThemeId: '', flows: [], comm: { connections: [] },
   };
 }
 

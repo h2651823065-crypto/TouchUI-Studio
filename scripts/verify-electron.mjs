@@ -100,7 +100,7 @@ async function main() {
     check(!sandboxCheck.hasRequire && !sandboxCheck.hasProcess && !sandboxCheck.hasNodeGlobal, 'contextIsolation 生效：页面无 require / process / global');
 
     const info = await page.evaluate(() => window.touchuiDesktop.getInfo());
-    check(info.appVersion === '1.0.0' && !!info.electron, 'IPC getInfo 返回应用与 Electron 版本', `Electron ${info.electron} / Chromium ${info.chrome}`);
+    check(info.appVersion === '1.1.0' && !!info.electron, 'IPC getInfo 返回应用与 Electron 版本', `Electron ${info.electron} / Chromium ${info.chrome}`);
     check(info.userData.toLowerCase() === 'd:\\touchui studio\\userdata\\electron', 'userData 位于 D:\\TouchUI Studio\\userdata\\electron', info.userData);
     check(info.exportsDir.toLowerCase() === 'd:\\touchui studio\\exports', '导出目录位于 D:\\TouchUI Studio\\exports', info.exportsDir);
 
@@ -123,7 +123,7 @@ async function main() {
     check(fs.existsSync(zipFile) && fs.statSync(zipFile).size > 100000, 'IPC 保存导出 ZIP 文件', zipFile);
     const zip = await JSZip.loadAsync(fs.readFileSync(zipFile));
     const names = Object.keys(zip.files).filter((n) => !zip.files[n].dir);
-    check(names.length === 30 && names.includes('TouchUI/ui_variables.c'), '导出的 ZIP 含 30 个文件且结构正确', String(names.length));
+    check(names.length === 31 && names.includes('TouchUI/ui_variables.c') && names.includes('TouchUI/ui_theme.h'), '导出的 ZIP 含 31 个文件且结构正确', String(names.length));
     await page.screenshot({ path: path.join(SHOT_DIR, 'electron-packaged.png') });
     await page.click('[data-testid="modal-close"]');
     await page.waitForSelector('[data-testid="modal-export"]', { state: 'detached' });

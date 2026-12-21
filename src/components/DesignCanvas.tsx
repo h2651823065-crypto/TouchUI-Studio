@@ -5,6 +5,8 @@ import { useEditor } from '../store/editorStore';
 import type { Asset, Guide, Widget, WidgetType } from '../types';
 import { screenDims } from '../core/defaults';
 import { rectsBounds, resizeRect, snapMove, clampRectToScreen, type Rect, type ResizeDir } from '../core/geometry';
+import { computePageLayout } from '../core/layout';
+import { getActiveTheme, resolvePageColors } from '../core/theme';
 import WidgetNode from './KonvaWidget';
 
 type DragCtx =
@@ -90,12 +92,47 @@ export default function DesignCanvas() {
 
   const displayMap = useMemo(() => {
     const m = new Map<string, Widget>();
-    for (const w of page.widgets) m.set(w.id, draft[w.id] ? { ...w, ...draft[w.id] } : w);
+    for (const w of page.widgets) {
+      const r = draft[w.id];
+      m.set(w.id, r ? { ...w, ...r } : w);
+    }
     return m;
   }, [page.widgets, draft]);
 
+  // 设计令牌解析后的页面颜色（仅用于画布显示，不修改工程数据）
+  const resolvedPage = useMemo(() => resolvePageColors(page, getActiveTheme(project).tokens), [page, project.themes, project.activeThemeId]);
+
+  // 自动布局：容器先绘制，子控件按 Flex / Grid 计算位置
+  const orderedWidgets = useMemo(() => {
+    const isContainer = (w: Widget) => w.type === 'panel' && !!w.layout && w.layout.type !== 'none';
+    return [...page.widgets.filter(isContainer), ...page.widgets.filter((w) => !isContainer(w))];
+  }, [page.widgets]);
+
+  const layoutInfo = useMemo(() => {
+    const widgetsWithDraft = page.widgets.map((w) => (draft[w.id] ? { ...w, ...draft[w.id] } : w));
+    return computePageLayout({ ...page, widgets: widgetsWithDraft });
+  }, [page, draft]);
+
+  const effRects = useMemo(() => {
+    const m = new Map<string, Rect>();
+    for (const w of page.widgets) {
+      const r = layoutInfo.rects.get(w.id) ?? draft[w.id] ?? { x: w.x, y: w.y, w: w.w, h: w.h };
+      m.set(w.id, r);
+    }
+    return m;
+  }, [page.widgets, layoutInfo, draft]);
+
+  const renderWidgets = useMemo(() => {
+    const resolvedById = new Map(resolvedPage.widgets.map((w) => [w.id, w]));
+    return orderedWidgets.map((w) => {
+      const rw = resolvedById.get(w.id) ?? w;
+      const r = effRects.get(w.id);
+      return r ? { ...rw, x: r.x, y: r.y, w: r.w, h: r.h } : rw;
+    });
+  }, [orderedWidgets, resolvedPage.widgets, effRects]);
+
   const singleSelected = selectedIds.length === 1 ? page.widgets.find((w) => w.id === selectedIds[0]) : undefined;
-  const singleRect = singleSelected ? (draft[singleSelected.id] ?? { x: singleSelected.x, y: singleSelected.y, w: singleSelected.w, h: singleSelected.h }) : null;
+  const singleRect = singleSelected ? (effRects.get(singleSelected.id) ?? { x: singleSelected.x, y: singleSelected.y, w: singleSelected.w, h: singleSelected.h }) : null;
 
   const toDesign = useCallback((clientX: number, clientY: number) => {
     const rect = containerRef.current!.getBoundingClientRect();
@@ -156,31 +193,25 @@ export default function DesignCanvas() {
   }, []);
 
   const hitWidget = useCallback((p: { x: number; y: number }): Widget | null => {
-    const { project: proj, activePageId: pid } = useEditor.getState();
-    const pg = proj.pages.find((x) => x.id === pid) ?? proj.pages[0];
-    for (let i = pg.widgets.length - 1; i >= 0; i--) {
-      const w = pg.widgets[i];
+    for (let i = orderedWidgets.length - 1; i >= 0; i--) {
+      const w = orderedWidgets[i];
       if (!w.visible || w.locked) continue;
-      const r = draftRef.current[w.id] ?? w;
+      const r = effRects.get(w.id) ?? w;
       if (p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h) return w;
     }
     return null;
-  }, []);
+  }, [orderedWidgets, effRects]);
 
   const hitHandle = useCallback((p: { x: number; y: number }): ResizeDir | null => {
     const st = useEditor.getState();
-    if (st.selectedIds.length !== 1) return null;
-    const pg = st.project.pages.find((x) => x.id === st.activePageId) ?? st.project.pages[0];
-    const w = pg.widgets.find((x) => x.id === st.selectedIds[0]);
-    if (!w || w.locked) return null;
-    const r = draftRef.current[w.id] ?? { x: w.x, y: w.y, w: w.w, h: w.h };
+    if (st.selectedIds.length !== 1 || !singleSelected || !singleRect || singleSelected.locked) return null;
     const tol = 8 / st.zoom;
     for (const dir of HANDLE_DIRS) {
-      const hp = handlePoint(r, dir);
+      const hp = handlePoint(singleRect, dir);
       if (Math.abs(p.x - hp.x) <= tol && Math.abs(p.y - hp.y) <= tol) return dir;
     }
     return null;
-  }, []);
+  }, [singleSelected, singleRect]);
 
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 && e.button !== 1) return;
@@ -215,16 +246,31 @@ export default function DesignCanvas() {
       }
       const already = st.selectedIds.includes(hit.id);
       if (!already) st.setSelection([hit.id]);
+      // 自动布局容器内的子控件由 LVGL Flex / Grid 定位，不能在画布上自由拖动（选中后在右侧修改尺寸/属性）
+      const layoutNow = computePageLayout(page);
+      if (layoutNow.parentOf.has(hit.id)) {
+        setCursor('default');
+        return;
+      }
       const ids = already ? st.selectedIds : [hit.id];
       const pageWidgets = page.widgets;
       const startRects: Record<string, Rect> = {};
       for (const id of ids) {
         if (id === hit.id) {
-          startRects[id] = { x: hit.x, y: hit.y, w: hit.w, h: hit.h };
+          const r = effRects.get(id) ?? { x: hit.x, y: hit.y, w: hit.w, h: hit.h };
+          startRects[id] = { x: r.x, y: r.y, w: r.w, h: r.h };
         } else {
+          if (layoutNow.parentOf.has(id)) continue;
           const w = pageWidgets.find((x) => x.id === id);
-          if (w && !w.locked) startRects[id] = { x: w.x, y: w.y, w: w.w, h: w.h };
+          if (w && !w.locked) {
+            const r = effRects.get(id) ?? { x: w.x, y: w.y, w: w.w, h: w.h };
+            startRects[id] = { x: r.x, y: r.y, w: r.w, h: r.h };
+          }
         }
+      }
+      if (!startRects[hit.id]) {
+        setCursor('default');
+        return;
       }
       ctxRef.current = { kind: 'move', startX: p.x, startY: p.y, startRects, clickedId: hit.id, wasSelected: already, moved: false, dx: 0, dy: 0 };
       setDragging(true);
@@ -262,7 +308,9 @@ export default function DesignCanvas() {
       const dx0 = p.x - ctx.startX, dy0 = p.y - ctx.startY;
       if (Math.abs(dx0) > 0.6 || Math.abs(dy0) > 0.6) ctx.moved = true;
       const bounds = rectsBounds(Object.values(ctx.startRects));
-      const others: Rect[] = page.widgets.filter((w) => w.visible && !(w.id in ctx.startRects)).map((w) => ({ x: w.x, y: w.y, w: w.w, h: w.h }));
+      const others: Rect[] = page.widgets
+        .filter((w) => w.visible && !(w.id in ctx.startRects) && !w.parentId)
+        .map((w) => ({ x: w.x, y: w.y, w: w.w, h: w.h }));
       const snapped = snapMove(bounds, dx0, dy0, others, W, H, 6 / st.zoom, snapEnabled, gridSize, st.showGuides);
       let dx = snapped.dx, dy = snapped.dy;
       const clampedDx = Math.max(-bounds.x, Math.min(W - bounds.x - bounds.w, dx));
@@ -293,7 +341,8 @@ export default function DesignCanvas() {
       const ids = new Set(ctx.baseIds);
       for (const wd of page.widgets) {
         if (!wd.visible || wd.locked) continue;
-        if (intersects(mr, { x: wd.x, y: wd.y, w: wd.w, h: wd.h })) ids.add(wd.id);
+        const wr = effRects.get(wd.id) ?? wd;
+        if (!wd.parentId && intersects(mr, { x: wr.x, y: wr.y, w: wr.w, h: wr.h })) ids.add(wd.id);
       }
       st.setSelection(Array.from(ids));
     }
@@ -378,14 +427,14 @@ export default function DesignCanvas() {
       <Stage width={viewportW} height={viewportH} x={pan.x} y={pan.y} scaleX={zoom} scaleY={zoom}>
         <Layer listening={false}>
           <Group>
-            <KRect x={0} y={0} width={W} height={H} fill={page.background} shadowColor="#000000" shadowBlur={32} shadowOpacity={0.55} shadowOffsetY={10} />
+            <KRect x={0} y={0} width={W} height={H} fill={resolvedPage.background} shadowColor="#000000" shadowBlur={32} shadowOpacity={0.55} shadowOffsetY={10} />
             {gridLines && gridLines.map((l) => (
               <Line key={l.key} points={l.pts} stroke="#7c93b5" strokeWidth={1 / zoom} opacity={0.13} />
             ))}
             <KRect x={0} y={0} width={W} height={H} stroke="#3b4d69" strokeWidth={1 / zoom} opacity={0.8} />
           </Group>
         </Layer>
-        <SceneLayer widgets={page.widgets} assets={project.assets} draft={draft} />
+        <SceneLayer widgets={renderWidgets} assets={project.assets} draft={draft} />
         <Layer listening={false}>
           {guides.map((g, i) => g.axis === 'x'
             ? <Line key={i} points={[g.position, g.start ?? 0, g.position, g.end ?? H]} stroke="#f472b6" strokeWidth={1 / zoom} dash={[5 / zoom, 4 / zoom]} />
