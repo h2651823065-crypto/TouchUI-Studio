@@ -21,6 +21,9 @@ import ThemesModal from './ThemesModal';
 import CommModal from './CommModal';
 import AiModal from './AiModal';
 import TemplatesModal from './TemplatesModal';
+import ExtensionsModal from './ExtensionsModal';
+import SerialModal from './SerialModal';
+import ImuModal from './ImuModal';
 import { PROJECT_TEMPLATES } from '../core/projectTemplates';
 
 function fmtTime(iso: string | null | undefined): string {
@@ -824,7 +827,7 @@ function AboutModal({ onClose }: { onClose: () => void }) {
     <ModalShell
       kind="about"
       title="关于 TouchUI Studio"
-      sub="嵌入式触摸屏可视化 UI 设计与 LVGL 8.3 代码生成平台 · v1.1.0"
+      sub="嵌入式触摸屏可视化 UI 设计与 LVGL 8.3 代码生成平台 · v1.2.0"
       icon={<Info size={17} />}
       onClose={onClose}
       footer={<><div className="left">目标硬件示例：STM32 + 4.3 寸 TFTLCD（800×480 / 480×272，RGB565）</div><button className="btn primary" onClick={onClose}>关闭</button></>}
@@ -881,6 +884,9 @@ export default function ModalHost() {
     case 'comm': return <CommModal onClose={closeModal} />;
     case 'ai': return <AiModal onClose={closeModal} />;
     case 'templates': return <TemplatesModal onClose={closeModal} />;
+    case 'extensions': return <ExtensionsModal onClose={closeModal} />;
+    case 'serial': return <SerialModal onClose={closeModal} />;
+    case 'imu': return <ImuModal onClose={closeModal} />;
     default: return null;
   }
 }

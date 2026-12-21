@@ -6,7 +6,7 @@
 - `v1.0.0`：附注标签（annotated tag），指向首个稳定版；标签一旦推送不应移动或删除。
 - `develop`：日常开发集成分支。优化与新功能先进入 `develop`，稳定后再合并到 `main` 并打新标签（`v1.1.0`、`v2.0.0` 等）。
 
-> **当前状态（2026-12-21，v1.1.0 已发布）**：`main` 与 `develop` 均指向 1.1.0 合并提交 `a5c5ef0`，标签 `v1.1.0` 指向同一提交，并已在 GitHub Releases 发布 1.1.0（附 `TouchUI Studio-Setup-1.1.0.exe` 与 `TouchUI Studio-Portable-1.1.0.exe`）。`v1.0.0`（`feeb349`）保持不变。后续 1.2 / 2.0 开发请重新从 `develop` 拉功能分支；发布流程见第 2 节。
+> **当前状态（2026-12-21，v1.1.0 已发布；1.2.0 开发完成待验收）**：`main` 与已发布的 `v1.1.0` 标签仍指向 1.1.0 合并提交 `a5c5ef0`（`v1.0.0`（`feeb349`）保持不变）。**1.2.0 的全部改动只提交在 `develop` 分支**（矢量图形/扩展中心、串口调试、3D 姿态与陀螺仪模拟、嘉立创风格 UI、三角剖分与像素级 LVGL 夹具等），**尚未合并到 `main`、未打 `v1.2.0` 标签、未上传 1.2.0 Release**。验收通过后按第 2 节流程发布 1.2.0；`1.2.0` 安装包与便携版已生成在本地 `release\`（不进入 Git），发布时作为 GitHub Release 附件上传。
 
 ## 1. 日常开发（新功能 / 优化）
 
@@ -30,15 +30,17 @@ git branch -d feature/auto-layout
 ## 2. 发布新版本
 
 ```bash
-# 在 develop 上确认全部验证通过
+# 在 develop 上确认全部验证通过（1.2.0 对应 npm run verify:all 全绿 + electron:build 已生成 1.2.0 安装包）
 git switch main
 git merge --ff-only develop                # main 只做快进合并（或通过 PR 合并）
-git tag -a v1.1.0 -m "TouchUI Studio 1.1.0"
+git tag -a v1.2.0 -m "TouchUI Studio 1.2.0"
 git push origin main develop
-git push origin v1.1.0
+git push origin v1.2.0
 ```
 
-- `v1.0.0` 标签保持在初始提交不动。
+- `v1.0.0`、`v1.1.0` 标签保持在原提交不动。
+- 1.2.0 发布后到 GitHub Releases 新建 `v1.2.0`，上传 `release\TouchUI Studio-Setup-1.2.0.exe` 与 `release\TouchUI Studio-Portable-1.2.0.exe`（可选附 `exports\v12-export.zip` 作为验证工程示例；发布说明可参考 `exports\release-notes-v1.2.0.md`，该文件在 `.gitignore` 的 `exports/` 下，不进入仓库）。
+- 1.2.0 的验证口径：`npm run typecheck`、`npm run test`（8 文件 113 项）、`npm run verify:e2e`（172 项）、`npm run verify:lvgl`（示例 93 + 1.1 夹具 116 + 1.2 图形夹具 75 + 3 模板语法检查，共 6 步）、`npm run verify:arm`、`npm run verify:electron`（13 项，需先 `npm run electron:build` 生成 1.2.0 产物）。`docs/测试报告.md` 第 13 节有本轮实测数据。
 - 安装包（`release/*.exe`）不进入 Git 历史（已在 `.gitignore` 中排除），需要分发时上传到 **GitHub Releases** 作为附件。
 - 如果只想给第一版打补丁（不引入 develop 上的新功能）：`git switch -c hotfix/v1.0.1 v1.0.0` → 修复 → 运行验证 → `git switch main` 合并并打 `v1.0.1` 标签。
 
@@ -77,4 +79,4 @@ git push origin v1.0.0
 
 - **纳入版本管理**：`src/`、`electron/`、`scripts/`、`docs/`、`screenshots/`、`public/`、`index.html`、配置文件、`package.json` / `package-lock.json`、`vendor/lvgl-8.3.11` 的根头文件与 `src/`、`vendor/fonts/`。
 - **不纳入版本管理**（见根目录 `.gitignore`，可随时重新生成）：`node_modules/`、`dist/`、`release/`、`exports/`、`userdata/`、`*.tsbuildinfo`、日志、`vendor/lvgl-8.3.11.tar.gz` 以及 LVGL 的 `demos/examples/docs/tests/env_support/scripts`（验证脚本只编译 `vendor/lvgl-8.3.11/src`）。
-- 克隆仓库后：`npm install` → `npm run test`（会写出 `exports/v11-export.zip` 与 `exports/templates/*.zip`）→ `npm run verify:e2e`（生成示例导出 ZIP 与 E2E 工程文件）→ `npm run verify:lvgl`（示例 93 项 + 1.1 夹具 116 项 + 3 个模板语法检查，共 5 步）→ `npm run verify:arm` → `npm run electron:build`（生成 `release/win-unpacked`，1.1.0 产物为 `release/TouchUI Studio-Setup-1.1.0.exe`）→ `npm run verify:electron`。以上全部可一条 `npm run verify:all` 串行完成。
+- 克隆仓库后：`npm install` → `npm run test`（会写出 `exports/v11-export.zip`、`exports/v12-export.zip` 与 `exports/templates/*.zip`）→ `npm run verify:e2e`（生成示例导出 ZIP、`exports/e2e-project.touchui.json` 与 11 张 E2E 截图）→ `npm run verify:lvgl`（示例 93 项 + 1.1 夹具 116 项 + 1.2 图形夹具 75 项 + 3 个模板语法检查，共 6 步）→ `npm run verify:arm` → `npm run electron:build`（生成 `release/win-unpacked`，1.2.0 产物为 `release/TouchUI Studio-Setup-1.2.0.exe` 与 `release/TouchUI Studio-Portable-1.2.0.exe`）→ `npm run verify:electron`。以上全部可一条 `npm run verify:all` 串行完成。

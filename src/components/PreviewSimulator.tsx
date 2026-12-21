@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import {
-  X, Play, Pause, StepForward, RotateCcw, Eraser, List, Braces, Layers, Terminal, MonitorPlay, Info, Workflow, Cable,
+  X, Play, Pause, StepForward, RotateCcw, Eraser, List, Braces, Layers, Terminal, MonitorPlay, Info, Workflow, Cable, Rotate3d,
 } from 'lucide-react';
 import { useEditor } from '../store/editorStore';
 import type { Page, Project, RuntimeWidgetState, SimLog, UiVariable, Widget, WidgetType } from '../types';
 import { screenDims, CONTROL_META } from '../core/defaults';
 import {
   initRuntime, tickRuntime, effectiveWidget, applyWidgetInput, fireEvent, keypadPress,
-  setVariable, variableDisplayValue, formatWithUnit, formatNumberValue,
+  setVariable, variableDisplayValue, formatWithUnit, formatNumberValue, currentImuReading,
   type RuntimeState,
 } from '../core/runtime';
 import { fontCssFamily } from '../core/assets';
@@ -18,6 +18,8 @@ import { qrMatrixFor } from '../core/qr';
 import { validateFlows, FLOW_NODE_META } from '../core/flows';
 import { buildSimRequest } from '../core/comm';
 import { tryParseExpr } from '../core/expr';
+import ShapeSvg from './ShapeSvg';
+import { IMU_CHANNELS, defaultImuSim, drawImuScene, sanitizeImuSim, type ImuAngles, type ImuSample } from '../core/imu';
 
 /* ------------------------------ 样式辅助 ------------------------------ */
 function normHex(hex: string): string {
@@ -82,6 +84,7 @@ function widgetStateSummary(eff: Widget): string {
   else if (t === 'table') parts.push(`表格 ${eff.rows ?? 0}×${eff.cols ?? 0}`);
   else if (t === 'calendar') parts.push(`日期 ${eff.selectedDate ?? '-'}`);
   else if (t === 'qrcode') parts.push(`"${(eff.text ?? '').slice(0, 24)}"`);
+  else if (t === 'shape') parts.push(`图形 ${eff.shapeKind ?? 'star'}`);
   else if (t === 'chart') parts.push('实时曲线');
   else if (t === 'textarea') parts.push(`text="${(eff.text ?? '').slice(0, 24)}"`);
   else if (t === 'image' || t === 'panel' || t === 'keypad') parts.push(eff.name);
@@ -916,6 +919,20 @@ function RuntimeWidget({ project, runtime, widget, onChanged }: {
     );
   }
 
+  /* ---------- 矢量图形 ---------- */
+  if (eff.type === 'shape') {
+    return (
+      <div
+        {...common}
+        className={`pv-widget pv-shape ${pointerInteractive ? 'interactive' : ''}`}
+        style={{ ...frame, ...interactiveStyle }}
+        {...pressHandlers}
+      >
+        <ShapeSvg widget={eff} testId={`pv-shape-${widget.id}`} />
+      </div>
+    );
+  }
+
   return null;
 }
 function LogPanel({ runtime }: { runtime: RuntimeState }) {
@@ -1218,7 +1235,75 @@ function CommPanel({ project }: { project: Project }) {
         })}
       </div>
       <div className="hint" style={{ marginTop: 8, lineHeight: 1.65, color: '#5b6c84' }}>
-        仿真器只预览 Modbus 请求帧，不实际打开串口 / 网口或发送数据。导出工程的 <code>ui_comm.c</code> 提供相同的帧构造、CRC16 与响应解析，串口 / 网口 / CAN 收发需在你的 BSP 中实现。
+        仿真器只预览 Modbus 请求帧，不实际打开串口 / 网口或发送数据；可在顶部「工具 → 串口调试」用内置回环从站联调请求 / 响应与解码。导出工程的 <code>ui_comm.c</code> 提供相同的帧构造、CRC16 与响应解析，串口 / 网口 / CAN 收发需在你的 BSP 中实现。
+      </div>
+    </div>
+  );
+}
+
+
+const IMU_FMT = (key: string, v: number): string => {
+  if (key === 'ax' || key === 'ay' || key === 'az') return v.toFixed(3);
+  if (key === 'gx' || key === 'gy' || key === 'gz') return v.toFixed(1);
+  return v.toFixed(1);
+};
+
+function ImuPanel({ project, runtime }: { project: Project; runtime: RuntimeState }) {
+  const cfg = project.imuSim ? sanitizeImuSim(project.imuSim) : defaultImuSim();
+  const reading = currentImuReading(project, runtime);
+  const angles: ImuAngles = reading.angles;
+  const sample: ImuSample = reading.sample;
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const W = 340;
+  const H = 216;
+
+  useEffect(() => {
+    const c = canvasRef.current;
+    if (!c) return;
+    const dpr = Math.min(2, typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1);
+    if (c.width !== Math.round(W * dpr) || c.height !== Math.round(H * dpr)) {
+      c.width = Math.round(W * dpr);
+      c.height = Math.round(H * dpr);
+    }
+    const ctx = c.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    drawImuScene(ctx, W, H, angles);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [angles.roll, angles.pitch, angles.yaw]);
+
+  const mapped = IMU_CHANNELS.filter((ch) => typeof cfg[ch.configField] === 'string' && !!cfg[ch.configField]).length;
+  const val = (key: string): number => {
+    if (key === 'roll' || key === 'pitch' || key === 'yaw') return angles[key];
+    return sample[key as keyof ImuSample];
+  };
+  return (
+    <div data-testid="sim-imu">
+      <div className="pv-mini-stat">
+        <span>模式：{cfg.mode === 'manual' ? '手动' : cfg.mode === 'wobble' ? '正弦摆动' : '匀速旋转'}</span>
+        <span>时钟 {runtime.clock.toFixed(1)}s</span>
+        <span>映射 {mapped} / 9</span>
+      </div>
+      <canvas ref={canvasRef} data-testid="sim-imu-canvas" style={{ width: '100%', aspectRatio: `${W} / ${H}`, borderRadius: 8, border: '1px solid #1f2c3f', display: 'block', marginBottom: 8 }} />
+      <div className="pv-section-title">九通道实时读数 <span>{mapped} 个通道已映射变量</span></div>
+      <div className="var-monitor">
+        {IMU_CHANNELS.map((ch) => {
+          const vid = cfg[ch.configField];
+          const v = typeof vid === 'string' && vid ? project.variables.find((x) => x.id === vid) : undefined;
+          return (
+            <div className="var-row" key={ch.key} data-testid={`sim-imu-${ch.key}`}>
+              <span className="vname" style={{ width: 78 }} title={ch.hint}>{ch.label}</span>
+              <span className="vval" style={{ color: '#86efac', fontVariantNumeric: 'tabular-nums', fontSize: 11.5 }}>{IMU_FMT(ch.key, val(ch.key))}</span>
+              <span className="vunit">{ch.unit}</span>
+              <span className={`badge ${v ? 'green' : ''}`}>{v ? `→ ${v.name}` : '未映射'}</span>
+            </div>
+          );
+        })}
+      </div>
+      <div className="hint" style={{ marginTop: 8, lineHeight: 1.65, color: '#5b6c84' }}>
+        {cfg.mode === 'manual'
+          ? '当前为手动姿态模式，不会自动改写变量。可在顶部「工具 → 3D 姿态 / 陀螺仪模拟」中切换为正弦摆动或匀速旋转并设置变量映射。'
+          : '仿真时钟每帧按模式推进姿态，把已映射的通道写入工程变量（只覆盖 int / float / bool 变量），绑定这些变量的控件会同步刷新。'}
       </div>
     </div>
   );
@@ -1234,7 +1319,7 @@ export default function PreviewSimulator() {
 
   const [, setFrame] = useState(0);
   const force = useCallback(() => setFrame((f) => (f + 1) % 1000000), []);
-  const [debugTab, setDebugTab] = useState<'log' | 'vars' | 'widgets' | 'calls' | 'flows' | 'comm'>('log');
+  const [debugTab, setDebugTab] = useState<'log' | 'vars' | 'widgets' | 'calls' | 'flows' | 'comm' | 'imu'>('log');
 
   // 设计令牌解析为静态颜色后的工程副本（仅用于显示；运行时事件仍使用同一批控件 ID）
   const resolvedProject = useMemo(() => resolveProjectColors(project), [project]);
@@ -1315,6 +1400,7 @@ export default function PreviewSimulator() {
     calls: Object.keys(runtime.callCounts).length,
     flows: project.flows?.length ?? 0,
     comm: project.variables.filter((v) => !!v.comm).length,
+    imu: project.imuSim ? IMU_CHANNELS.filter((ch) => typeof project.imuSim![ch.configField] === 'string' && !!project.imuSim![ch.configField]).length : 0,
   };
 
   return (
@@ -1385,6 +1471,9 @@ export default function PreviewSimulator() {
             <button className={`debug-tab ${debugTab === 'comm' ? 'active' : ''}`} onClick={() => setDebugTab('comm')} data-testid="debug-tab-comm">
               <Cable size={13} /> 通信 <span style={{ opacity: 0.65 }}>{tabCounts.comm}</span>
             </button>
+            <button className={`debug-tab ${debugTab === 'imu' ? 'active' : ''}`} onClick={() => setDebugTab('imu')} data-testid="debug-tab-imu">
+              <Rotate3d size={13} /> 姿态 <span style={{ opacity: 0.65 }}>{tabCounts.imu}</span>
+            </button>
           </div>
           <div className="debug-body">
             {debugTab === 'log' && <LogPanel runtime={runtime} />}
@@ -1393,6 +1482,7 @@ export default function PreviewSimulator() {
             {debugTab === 'calls' && <CallsPanel runtime={runtime} />}
             {debugTab === 'flows' && <FlowsPanel project={project} runtime={runtime} />}
             {debugTab === 'comm' && <CommPanel project={project} />}
+            {debugTab === 'imu' && <ImuPanel project={project} runtime={runtime} />}
           </div>
         </div>
       </div>

@@ -37,7 +37,7 @@ export function newId(prefix = 'id'): string {
   return `${prefix}_${raw}`;
 }
 
-export const CONTROL_META: Record<WidgetType, { label: string; group: '基础' | '输入' | '显示' | '容器' | '高级'; desc: string }> = {
+export const CONTROL_META: Record<WidgetType, { label: string; group: '基础' | '输入' | '显示' | '容器' | '高级' | '图形'; desc: string }> = {
   label: { label: '文本 Label', group: '基础', desc: '静态或绑定变量的文字' },
   button: { label: '按钮 Button', group: '基础', desc: '可点击的触摸按钮' },
   image: { label: '图片 Image', group: '基础', desc: 'PNG/JPG/SVG 图片资源' },
@@ -58,6 +58,7 @@ export const CONTROL_META: Record<WidgetType, { label: string; group: '基础' |
   qrcode: { label: '二维码 QRCode', group: '高级', desc: 'LVGL lv_qrcode 真实二维码' },
   roller: { label: '滚轮选择 Roller', group: '高级', desc: 'LVGL lv_roller 滚轮选项' },
   list: { label: '列表 List', group: '高级', desc: 'LVGL lv_list 可滚动按钮列表' },
+  shape: { label: '图形 Shape', group: '图形', desc: '矢量图形：矩形/圆角/椭圆/三角/菱形/星形/六边形/箭头/直线/自定义多边形' },
 };
 
 export const DEFAULT_THEMES: ThemeDef[] = [
@@ -239,6 +240,12 @@ export function createWidget(type: WidgetType, x: number, y: number, existing: W
       return { ...base, w: 140, h: 112, options: ['自动', '手动', '点动', '远程'], selectedIndex: 1, bgColor: '#0f1a2b', borderWidth: 1, borderColor: PALETTE.border, radius: 8, fontSize: 15, textColor: '#e6eef9', color: PALETTE.accent, textAlign: 'center' };
     case 'list':
       return { ...base, w: 180, h: 168, options: ['设备总览', '参数设置', '报警记录', '系统信息'], selectedIndex: 0, bgColor: '#0f1a2b', borderWidth: 1, borderColor: PALETTE.border, radius: 8, fontSize: 14, textColor: '#e6eef9', color: PALETTE.accent };
+    case 'shape':
+      return {
+        ...base, name: `图形 ${counts + 1}`, w: 120, h: 120,
+        shapeKind: 'star', shapeRotation: 0,
+        bgColor: PALETTE.accent, bgOpacity: 100, borderColor: '#ffffff', borderWidth: 2, radius: 0,
+      };
     default:
       return base;
   }
@@ -278,6 +285,8 @@ export function createEmptyProject(name = '未命名工程', screen?: Partial<Sc
     activeThemeId: DEFAULT_THEMES[0].id,
     flows: [],
     comm: { connections: [] },
+    customShapes: [],
+    imuSim: { mode: 'manual', amplitude: 35, periodMs: 3000 },
   };
 }
 

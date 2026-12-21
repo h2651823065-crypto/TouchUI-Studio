@@ -5,6 +5,7 @@ import type Konva from 'konva';
 import { formatWithUnit, KEYPAD_KEYS } from '../core/runtime';
 import { fontCssFamily } from '../core/assets';
 import { qrMatrixFor } from '../core/qr';
+import { shapeCornerRadius, shapeGeometry, shapeKindOf } from '../core/shapes';
 
 const DEFAULT_FONT = '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", "Segoe UI", sans-serif';
 
@@ -446,6 +447,85 @@ function KonvaWidget({ widget: w, image }: { widget: Widget; image?: HTMLImageEl
               </Group>
             );
           })}
+        </Group>
+      );
+    }
+    case 'shape': {
+      const kind = shapeKindOf(w);
+      const g = shapeGeometry(w);
+      const flat = (pts: Array<[number, number]>) => pts.flatMap(([x, y]) => [x * w.w, y * w.h]);
+      const stroke = w.borderWidth > 0 ? w.borderColor : undefined;
+      const sw = Math.max(0, w.borderWidth);
+      if (kind === 'rect' || kind === 'roundRect') {
+        return (
+          <Group {...common}>
+            <Rect
+              width={w.w}
+              height={w.h}
+              fill={w.bgColor}
+              fillEnabled={w.bgOpacity > 0}
+              fillOpacity={w.bgOpacity / 100}
+              cornerRadius={shapeCornerRadius(w)}
+              stroke={stroke}
+              strokeWidth={sw}
+              {...shadowProps(w)}
+            />
+          </Group>
+        );
+      }
+      if (g.kind === 'polygon') {
+        return (
+          <Group {...common}>
+            <Line
+              points={flat(g.points)}
+              closed
+              fill={w.bgColor}
+              fillEnabled={w.bgOpacity > 0}
+              fillOpacity={w.bgOpacity / 100}
+              stroke={stroke}
+              strokeWidth={sw}
+              lineJoin="round"
+            />
+          </Group>
+        );
+      }
+      if (g.kind === 'line') {
+        return (
+          <Group {...common}>
+            <Line
+              points={flat(g.points)}
+              closed={false}
+              fillEnabled={false}
+              stroke={w.borderColor}
+              strokeWidth={Math.max(1, sw)}
+              lineCap="round"
+              lineJoin="round"
+            />
+          </Group>
+        );
+      }
+      // arrow
+      return (
+        <Group {...common}>
+          <Line
+            points={flat(g.points)}
+            closed={false}
+            fillEnabled={false}
+            stroke={w.borderColor}
+            strokeWidth={Math.max(1, sw)}
+            lineCap="round"
+            lineJoin="round"
+          />
+          {g.head && (
+            <Line
+              points={flat(g.head)}
+              closed
+              fill={w.bgColor}
+              fillEnabled={w.bgOpacity > 0}
+              fillOpacity={w.bgOpacity / 100}
+              strokeEnabled={false}
+            />
+          )}
         </Group>
       );
     }

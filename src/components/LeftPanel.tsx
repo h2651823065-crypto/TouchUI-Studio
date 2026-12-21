@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Shapes, Files, Layers, ImagePlus, Braces, Plus, Copy, Trash2, Star, Eye, EyeOff, Lock, LockOpen,
-  ChevronUp, ChevronDown, Upload, Check, X, Type, Image as ImageIcon, GripVertical, CircleDot,
+  ChevronUp, ChevronDown, Upload, Check, X, Type, Image as ImageIcon, GripVertical, CircleDot, Puzzle,
 } from 'lucide-react';
 import { useEditor, type LeftTab } from '../store/editorStore';
 import { CONTROL_META, PALETTE } from '../core/defaults';
@@ -50,21 +50,25 @@ export default function LeftPanel() {
 
 function ControlsTab() {
   const addWidget = useEditor((s) => s.addWidget);
+  const openModal = useEditor((s) => s.openModal);
+  const customShapeCount = useEditor((s) => s.project.customShapes?.length ?? 0);
   const groups: Array<{ name: string; types: WidgetType[] }> = [
     { name: '基础控件', types: ['label', 'button', 'image', 'panel'] },
     { name: '输入控件', types: ['switch', 'slider', 'checkbox', 'dropdown', 'textarea', 'keypad', 'roller'] },
     { name: '显示控件', types: ['bar', 'arc', 'led', 'value', 'chart'] },
     { name: '高级控件', types: ['table', 'calendar', 'qrcode', 'list'] },
+    { name: '图形控件', types: ['shape'] },
   ];
   return (
     <>
       <div className="panel-head">
         <div className="panel-title"><Shapes size={14} /> 控件库 <span className="count">{Object.keys(CONTROL_META).length}</span></div>
+        <button className="mini-btn" title="打开扩展：自定义图形库 / 串口调试 / 3D 姿态模拟" onClick={() => openModal('extensions')} data-testid="lib-open-extensions"><Puzzle size={14} /></button>
       </div>
       <div className="panel-body">
         {groups.map((g) => (
           <div className="lib-group" key={g.name}>
-            <div className="lib-group-title">{g.name}</div>
+            <div className="lib-group-title">{g.name}{g.types.includes('shape') && <span style={{ color: 'var(--faint)', fontWeight: 400 }}>可自定义顶点</span>}</div>
             <div className="lib-grid">
               {g.types.map((type) => (
                 <button
@@ -84,6 +88,13 @@ function ControlsTab() {
                 </button>
               ))}
             </div>
+            {g.types.includes('shape') && (
+              <button className="lib-ext-entry" onClick={() => openModal('extensions')} data-testid="lib-shape-library">
+                <Puzzle size={13} />
+                <span>自定义图形库 / 扩展中心</span>
+                <span className="badge">{customShapeCount}</span>
+              </button>
+            )}
           </div>
         ))}
         <div className="lib-tip">

@@ -100,7 +100,7 @@ async function main() {
     check(!sandboxCheck.hasRequire && !sandboxCheck.hasProcess && !sandboxCheck.hasNodeGlobal, 'contextIsolation 生效：页面无 require / process / global');
 
     const info = await page.evaluate(() => window.touchuiDesktop.getInfo());
-    check(info.appVersion === '1.1.0' && !!info.electron, 'IPC getInfo 返回应用与 Electron 版本', `Electron ${info.electron} / Chromium ${info.chrome}`);
+    check(info.appVersion === '1.2.0' && !!info.electron, 'IPC getInfo 返回应用与 Electron 版本', `Electron ${info.electron} / Chromium ${info.chrome}`);
     check(info.userData.toLowerCase() === 'd:\\touchui studio\\userdata\\electron', 'userData 位于 D:\\TouchUI Studio\\userdata\\electron', info.userData);
     check(info.exportsDir.toLowerCase() === 'd:\\touchui studio\\exports', '导出目录位于 D:\\TouchUI Studio\\exports', info.exportsDir);
 

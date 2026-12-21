@@ -1,6 +1,7 @@
 import type { Action, Flow, FlowNode, FlowNodeConfig, Project, RuntimeWidgetState, SimLog, UiVariable, Widget } from '../types';
 import { csvReplayValue } from './replay';
 import { evalScript } from './expr';
+import { computeImuSample, defaultImuSim, imuVarValues, sanitizeImuSim, stepImuSim, type ImuAngles, type ImuSample } from './imu';
 
 export type VarValue = number | boolean | string;
 
@@ -25,6 +26,9 @@ export interface RuntimeState {
   flowDelaySeq: number;
   /** 流程节点执行次数（用于仿真监控） */
   flowRuns: Record<string, number>;
+  /** 3D 姿态 / 陀螺仪模拟最近一帧姿态与六轴采样 */
+  imuAngles?: ImuAngles;
+  imuSample?: ImuSample;
 }
 
 export interface LogOptions {
@@ -648,7 +652,48 @@ export function tickRuntime(project: Project, runtime: RuntimeState, dtSec: numb
       setVariable(project, runtime, v.id, next, { silent: true });
     }
   });
+  applyImuSimTick(project, runtime, dt);
   tickFlows(project, runtime);
+}
+
+/** 推进 3D 姿态 / 陀螺仪模拟并把已映射的通道写入工程变量（仅 int / float / bool） */
+export function applyImuSimTick(project: Project, runtime: RuntimeState, dtSec: number): void {
+  if (!project.imuSim) return;
+  const cfg = sanitizeImuSim(project.imuSim);
+  if (cfg.mode === 'manual') return;
+  const base: ImuAngles = { roll: 0, pitch: 0, yaw: 0 };
+  const angles = stepImuSim(cfg.mode, runtime.clock, base, cfg.amplitude, cfg.periodMs);
+  const prev = runtime.imuAngles ?? base;
+  const sample = computeImuSample(prev, angles, Math.max(0.001, dtSec));
+  runtime.imuAngles = angles;
+  runtime.imuSample = sample;
+  for (const ch of imuVarValues(angles, sample, cfg)) {
+    const v = project.variables.find((x) => x.id === ch.variableId);
+    if (!v || v.type === 'string') continue;
+    let val: number | boolean;
+    if (v.type === 'int') val = Math.round(ch.value);
+    else if (v.type === 'float') val = Math.round(ch.value * 1000) / 1000;
+    else if (v.type === 'bool') val = ch.value >= 0.5;
+    else val = ch.value;
+    const cur = runtime.vars[v.id];
+    if (typeof val === 'number' && typeof cur === 'number') {
+      if (Math.abs(val - cur) < 0.005) continue;
+    } else if (val === cur) continue;
+    setVariable(project, runtime, v.id, val, { silent: true });
+  }
+}
+
+/** 读取当前姿态读数（供预览调试面板显示；手动模式返回最近静态值或全 0） */
+export function currentImuReading(project: Project, runtime: RuntimeState): { angles: ImuAngles; sample: ImuSample } {
+  const cfg = project.imuSim ? sanitizeImuSim(project.imuSim) : defaultImuSim();
+  const zero: ImuAngles = { roll: 0, pitch: 0, yaw: 0 };
+  if (cfg.mode === 'manual') {
+    const angles = runtime.imuAngles ?? zero;
+    return { angles, sample: computeImuSample(angles, angles, 0.05) };
+  }
+  const angles = runtime.imuAngles ?? stepImuSim(cfg.mode, runtime.clock, zero, cfg.amplitude, cfg.periodMs);
+  const sample = runtime.imuSample ?? computeImuSample(angles, angles, 0.05);
+  return { angles, sample };
 }
 
 export function resetRuntime(project: Project): RuntimeState {

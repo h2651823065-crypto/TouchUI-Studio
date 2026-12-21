@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import {
   Boxes, FilePlus, FolderOpen, Save, Undo2, Redo2, Play, Download, Sun, Moon, PanelLeft, PanelRight,
   Settings, History, Keyboard, Info, Code2, ChevronDown, Workflow, Palette, Cable, Sparkles, Library,
+  Puzzle, Usb, Rotate3d,
 } from 'lucide-react';
 import { useEditor } from '../store/editorStore';
 import { saveProjectFile, saveProjectAsFile } from '../core/fileOps';
@@ -132,6 +133,10 @@ export default function TopBar({ onOpenFile }: { onOpenFile: () => void }) {
         { label: '素材管理', onClick: () => { st().setLeftTab('assets'); if (!st().leftVisible) st().toggleLeftPanel(); } },
         { label: '页面管理', onClick: () => { st().setLeftTab('pages'); if (!st().leftVisible) st().toggleLeftPanel(); } },
         { sep: true },
+        { label: '扩展中心（自定义图形库）…', icon: <Puzzle size={14} />, onClick: () => st().openModal('extensions'), testId: 'menu-extensions' },
+        { label: '串口调试（Web Serial / 回环模拟）…', icon: <Usb size={14} />, onClick: () => st().openModal('serial'), testId: 'menu-serial' },
+        { label: '3D 姿态 / 陀螺仪模拟…', icon: <Rotate3d size={14} />, onClick: () => st().openModal('imu'), testId: 'menu-imu' },
+        { sep: true },
         { label: '逻辑流程（节点画布）…', icon: <Workflow size={14} />, onClick: () => st().openModal('flows'), testId: 'menu-flows' },
         { label: '主题与设计令牌…', icon: <Palette size={14} />, onClick: () => st().openModal('themes'), testId: 'menu-themes' },
         { label: '通信配置（Modbus / UART / CAN）…', icon: <Cable size={14} />, onClick: () => st().openModal('comm'), testId: 'menu-comm' },
@@ -224,6 +229,12 @@ export default function TopBar({ onOpenFile }: { onOpenFile: () => void }) {
         <button className="tb-btn icon" title="撤销 (Ctrl+Z)" disabled={!canUndo} onClick={() => st().undo()} data-testid="tb-undo"><Undo2 size={15} /></button>
         <button className="tb-btn icon" title="重做 (Ctrl+Shift+Z)" disabled={!canRedo} onClick={() => st().redo()} data-testid="tb-redo"><Redo2 size={15} /></button>
         <div className="tb-sep" />
+      </div>
+
+      <div className="tb-group tb-lab">
+        <button className="tb-btn icon" title="扩展中心：自定义图形库 / 图形编辑器" onClick={() => st().openModal('extensions')} data-testid="tb-extensions"><Puzzle size={15} /></button>
+        <button className="tb-btn icon" title="串口调试：Web Serial + 内置回环 Modbus 从站" onClick={() => st().openModal('serial')} data-testid="tb-serial"><Usb size={15} /></button>
+        <button className="tb-btn icon" title="3D 姿态 / 陀螺仪模拟" onClick={() => st().openModal('imu')} data-testid="tb-imu"><Rotate3d size={15} /></button>
       </div>
 
       <div className="tb-group">

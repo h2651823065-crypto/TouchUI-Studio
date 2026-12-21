@@ -1,10 +1,10 @@
-# TouchUI Studio 1.1.0
+# TouchUI Studio 1.2.0
 
-面向嵌入式触摸屏的**可视化 UI 设计与 LVGL 8.3 代码生成平台**：在 Windows 上像使用 Figma 一样拖拽设计界面，用**事件/动作列表**与**逻辑流程节点画布**编排交互，用 Flex/Grid 自动布局与设计令牌统一界面风格，配置 Modbus 点表与变量回放，像工业 HMI 一样模拟设备运行，并一键导出可在 **STM32 + LVGL 8.3.11** 上编译运行的完整 C 工程。1.1 还提供**自带 API Key 的 AI 助手**（OpenAI 兼容接口），用于生成/修改工程、生成用户代码与解释校验问题。
+面向嵌入式触摸屏的**可视化 UI 设计与 LVGL 8.3 代码生成平台**：在 Windows 上像使用 Figma 一样拖拽设计界面，用**事件/动作列表**与**逻辑流程节点画布**编排交互，用 Flex/Grid 自动布局与设计令牌统一界面风格，配置 Modbus 点表与变量回放，像工业 HMI 一样模拟设备运行，并一键导出可在 **STM32 + LVGL 8.3.11** 上编译运行的完整 C 工程。1.1 提供**自带 API Key 的 AI 助手**；**1.2 起成为一体化集成工具**：新增**矢量图形控件与自定义图形编辑器（扩展中心）**、**串口调试助手（Web Serial + 内置回环 Modbus 从站）**、**3D 姿态 / 陀螺仪模拟（MPU6050 风格 9 通道，可映射到工程变量）**，界面参考嘉立创 EDA 的紧凑工具栏 + 卡片化风格重新整理，更简洁实用。
 
 > 所有文件（工程、依赖、导出、用户数据、安装包）均位于 `D:\TouchUI Studio`。
 > 导出目标固定为 **LVGL 8.3.x（实测 8.3.11）**，不兼容 LVGL 9 API。
-> 1.1 的开发在 `develop` 分支完成，`main` / `v1.0.0` 保留 1.0 版本。
+> 1.1 与 1.2 的开发在 `develop` 分支完成并推送；`main` / `v1.0.0` / `v1.1.0` 保留已发布版本（1.2 待验收后合并发布）。
 
 ![编辑器主界面](screenshots/e2e-01-editor.png)
 
@@ -25,9 +25,9 @@ npm run electron:build      # 构建 Windows 安装包与便携版到 release/
 ### 验证命令（真实执行，不是占位）
 
 ```bash
-npm run test              # Vitest 单元测试：6 个文件 86 项（runtime / geometry / projectIO / codegen / v11-core / v11-export）
-npm run verify:e2e        # Playwright + 本机 Chrome：132 项真实浏览器交互检查，并导出 exports/example-export.zip
-npm run verify:lvgl       # 真实 LVGL 8.3.11：示例 93 项断言 + 1.1 功能夹具 116 项断言 + 3 个内置模板语法检查
+npm run test              # Vitest 单元测试：8 个文件 113 项（runtime / geometry / projectIO / codegen / v11-core / v11-export / v12-core / v12-export）
+npm run verify:e2e        # Playwright + 本机 Chrome：172 项真实浏览器交互检查，并导出 exports/example-export.zip
+npm run verify:lvgl       # 真实 LVGL 8.3.11：示例 93 项 + 1.1 夹具 116 项 + 1.2 图形夹具 75 项（含像素级渲染校验）+ 3 个内置模板语法检查
 npm run verify:arm        # 用 arm-none-eabi-gcc 交叉编译真实 LVGL + 导出代码为 Cortex-M4 ELF 并检查符号/体积
 npm run verify:perf       # 1000 控件工程加载/全选/缩放/平移/预览/导出耗时实测
 npm run verify:electron   # 通过远程调试连接打包后的 release/win-unpacked/TouchUI Studio.exe 做 13 项检查
@@ -42,9 +42,10 @@ npm run verify:all        # typecheck + test + e2e + lvgl + arm + electron（不
 D:\TouchUI Studio
 ├─ src\                     React + TypeScript 前端源码
 │  ├─ components\           编辑器 UI（TopBar / LeftPanel / DesignCanvas / RightPanel / PreviewSimulator / Modals / KonvaWidget
-│  │                        + 1.1 新增 ModalShell / FlowsModal / ThemesModal / CommModal / TemplatesModal / AiModal）
+│  │                        + 1.1 新增 ModalShell / FlowsModal / ThemesModal / CommModal / TemplatesModal / AiModal
+│  │                        + 1.2 新增 ExtensionsModal 扩展中心 / ShapeSvg 图形预览 / SerialModal 串口调试 / ImuModal 3D 姿态与陀螺仪）
 │  ├─ core\                 纯逻辑核心
-│  │  ├─ codegen\           页面/事件/变量/字体/图片/工程文件生成器 + 1.1 的 flows / replay / comm 生成器
+│  │  ├─ codegen\           页面/事件/变量/字体/图片/工程文件生成器 + 1.1 的 flows / replay / comm 生成器 + 1.2 的 shape 绘制回调与凹多边形三角剖分
 │  │  ├─ runtime.ts         实时仿真引擎（与 UI 解耦，可单测）
 │  │  ├─ geometry.ts        吸附/参考线/缩放/边界限制
 │  │  ├─ layout.ts          Flex / Grid 自动布局引擎（设计画布、预览与导出共用同一布局结果）
@@ -56,6 +57,9 @@ D:\TouchUI Studio
 │  │  ├─ qr.ts              二维码矩阵（基于 qrcode-generator，供画布/预览使用）
 │  │  ├─ projectTemplates.ts 内置模板库（恒温箱 / 变频器 / 充电桩）
 │  │  ├─ ai.ts              AI 接入层（OpenAI 兼容 /chat/completions、提示词、结果校验、Key 仅存 localStorage）
+│  │  ├─ shapes.ts         1.2 图形几何：10 种 ShapeKind、归一化顶点、旋转、自定义图形预设、凸性判断与耳切三角剖分
+│  │  ├─ serial.ts         1.2 串口调试核心：HEX/文本、CRC16、回环 Modbus RTU/TCP 从站、响应解码、帧缓冲切片、Web Serial 封装
+│  │  ├─ imu.ts            1.2 3D 姿态/陀螺仪：角度→重力与角速度、正弦摆动/匀速旋转步进、Canvas 2D 3D 场景绘制
 │  │  ├─ projectIO.ts       zod 校验、JSON 读写、版本迁移、快照/最近工程
 │  │  ├─ exportProject.ts   导出流程编排与 ZIP 打包
 │  │  ├─ example.ts         内置「工业电机控制面板」示例（3 页面 / 98 控件 / 11 变量）
@@ -63,11 +67,11 @@ D:\TouchUI Studio
 │  │  └─ desktop.ts         Electron preload 桥类型
 │  └─ store\editorStore.ts  zustand 状态、撤销重做、自动保存、复制粘贴、对齐等
 ├─ electron\                Electron 主进程 main.cjs 与 preload.cjs
-├─ scripts\                 验证与工具脚本及 LVGL/ARM 测试入口（1.1 新增 lvgl_harness_v11.c）
+├─ scripts\                 验证与工具脚本及 LVGL/ARM 测试入口（1.1 新增 lvgl_harness_v11.c，1.2 新增 lvgl_harness_v12.c）
 ├─ vendor\lvgl-8.3.11\      真实 LVGL 8.3.11 源码（仅用于验证编译）
 ├─ vendor\fonts\            Noto Sans SC 源字体（SIL OFL 1.1）
 ├─ public\fonts\            内置子集字体 TouchUI-Example-CN.otf（OFL）
-├─ exports\                 验证产物（example-export.zip、v11-export.zip、templates/*.zip、e2e/perf 结果、build-*）
+├─ exports\                 验证产物（example-export.zip、v11-export.zip、v12-export.zip、templates/*.zip、e2e/perf 结果、build-*）
 ├─ release\                 electron-builder 产物（安装包 / 便携版 / win-unpacked）
 ├─ screenshots\             自动化验证截图
 ├─ userdata\electron\       Electron 用户数据（userData）
@@ -75,10 +79,28 @@ D:\TouchUI Studio
 └─ dist\                    生产构建产物（Electron 加载）
 ```
 
-## 3. 已实现功能（1.1 真实可用）
+## 3. 已实现功能（1.2 真实可用）
+
+**矢量图形与自定义图形（1.2 新增）**
+- **shape 图形控件（第 21 种控件）**：10 种图形种类 `rect` 矩形 / `roundRect` 圆角矩形 / `ellipse` 椭圆 / `triangle` 三角形 / `diamond` 菱形 / `star` 星形 / `hexagon` 六边形 / `arrow` 箭头 / `line` 直线（可多段折线）/ `polygon` 自定义多边形。属性面板可选择种类、设置旋转角（0~359°）、圆角半径、填充/边框色与透明度、直接编辑归一化顶点文本；画布上选中图形后可直接**拖拽顶点手柄**（旋转后的图形自动逆变换，拖动期间不写撤销历史，一次撤销回到拖动前）。
+- **扩展中心（自定义图形编辑器）**：入口在顶部「工具 → 扩展中心」、顶栏快捷图标、控件库「图形控件」组底部与属性面板「扩展图形库」按钮。三栏布局：图形库列表（保存/删除/重命名）、内置 5 个预设（对勾 / 闪电 / 心形 / 标注框 / 齿轮）、SVG 矢量编辑器（移动/添加顶点模式、0.05 网格吸附、加点/删点/清空、拖拽顶点、右侧坐标精确输入、闭合/开放切换、最多 96 个顶点）；支持「插入到画布」生成 shape 控件，或「应用到选中图形控件」；图形库保存在工程 JSON 的 `customShapes` 中，随工程保存/打开。
+- **统一几何、三端一致渲染**：设计画布（Konva）、运行预览（SVG `ShapeSvg`）与导出的 LVGL 8.3 代码共用 `shapes.ts` 的归一化顶点几何与旋转。导出时矩形/圆角矩形直接使用 LVGL 原生对象样式（支持圆角/边框）；其余图形生成透明对象 + `LV_EVENT_DRAW_MAIN` 绘制回调：`lv_draw_polygon` 填充 + `lv_draw_line` 逐边描边（带圆角端点）、箭杆画线 + 三角箭头填充、直线/折线逐段画线，**不额外占用绘制缓冲**。
+- **LVGL 8.3 限制的工程化处理**：`lv_draw_polygon` 只支持凸多边形且同时激活的线段掩码受 `_LV_MASK_MAX_NUM`（16）限制。导出时**顶点数 ≤ 8 的凸多边形单次绘制；凹多边形（星形/心形/闪电/标注框/齿轮等）与顶点数 > 8 的凸多边形（如 32 段椭圆）用耳切法剖分为三角形逐个填充**，已在真实 LVGL 8.3.11 中做像素级验证（含星形/闪电的凹口不被误填）。仓库保留 `exports/v12-export.zip` 与 `scripts/lvgl_harness_v12.c` 可复现。
+
+**串口调试助手（1.2 新增）**
+- 顶部「工具 → 串口调试」或顶栏快捷图标打开：左侧显示当前工程的通信映射、快捷请求帧（变量 → 寄存器，来自 `listDebugFrames`，选中即填入完整 RTU/TCP 帧并自动关闭 CRC 追加）、最近一次解码结果与当前连接变量；右侧为收发日志（TX/RX/系统/解码/错误分色）与发送区（HEX/文本、自动追加 CRC16、Enter 发送、填入示例请求帧、清空）。
+- **回环模拟模式（默认，无需硬件）**：内置 Modbus 从站 `loopbackModbusSlave`，支持 RTU FC01~06（含异常响应）与 TCP FC01~04；按 250 ms 时间步进模拟寄存器值（0.1 缩放等），响应经与导出工程同源的 `decodeResponseForBinding` 解码显示原始值/换算值与十六进制。非法 HEX、不完整帧、非 Modbus 文本帧都会给出明确错误日志，不会崩溃。
+- **真实串口模式**：通过浏览器 Web Serial（`navigator.serial`）选择并打开串口（波特率/数据位/校验/停止位，默认取自工程连接配置），持续读取字节流并用 `extractModbusFrames` 按 Modbus RTU/TCP 切帧后解码；环境不支持或未连接时给出明确提示。Electron 主进程已为 Web Serial 启用权限与串口选择框（单设备自动选中，多设备弹选择框）。
+- **边界**：Web Serial 仅 Chromium 内核（Chrome / Edge / Electron）支持，Firefox 不可用；串口参数在弹窗内临时调整，不回写工程连接；不做 DTR/RTS 流控与串口自动重连。
+
+**3D 姿态与陀螺仪模拟（1.2 新增，仅仿真调试）**
+- 顶部「工具 → 3D 姿态 / 陀螺仪模拟」或顶栏快捷图标打开：Canvas 2D 软件渲染的 3D 姿态场景（地面网格、按深度排序的 PCB 六面、MCU/IMU 贴片、随姿态旋转的坐标轴），支持在画布上拖拽：水平拖 → Yaw、垂直拖 → Pitch、Shift + 垂直拖 → Roll。
+- MPU6050 风格 9 通道：三轴姿态角 `roll/pitch/yaw`、加速度 `ax/ay/az`（重力在机体轴上的投影）、角速度 `gx/gy/gz`（前后帧角度差分）。三种模式：手动姿态、正弦摆动（可调幅度 0~90°）、匀速旋转（可调周期 400~12000 ms），支持暂停/继续与重置。
+- 每个通道可映射到工程变量（保存在工程 JSON 的 `imuSim` 配置中，仅覆盖 int / float / bool 变量）。运行预览时 `tickRuntime` 每帧按模式推进姿态并写入映射变量，绑定这些变量的控件同步刷新；预览调试面板新增「姿态」标签（3D 场景 + 九通道读数 + 映射目标），弹窗「应用并运行预览」可直接跳转。
+- **边界**：仅用于界面仿真与调试，**不生成 IMU 硬件驱动代码**，也不读取真实传感器；实机请在 `ui_user.c` 中对接真实 MPU6050 / ICM 后写入同名变量。
 
 **设计器**
-- **20 种控件**：Label、Button、Image、Switch、Slider、Bar、Arc、LED、Value、Dropdown、Checkbox、Panel、Chart、Textarea、Keypad + 1.1 新增 **Table 表格、Calendar 日历、QRCode 二维码、Roller 滚轮、List 列表**。
+- **21 种控件**：Label、Button、Image、Switch、Slider、Bar、Arc、LED、Value、Dropdown、Checkbox、Panel、Chart、Textarea、Keypad + 1.1 新增 **Table 表格、Calendar 日历、QRCode 二维码、Roller 滚轮、List 列表** + 1.2 新增 **Shape 矢量图形**。
 - **自动布局（Flex / Grid）**：面板可设 Flex（行/列、主轴对齐、交叉轴对齐、间距、内边距）或 Grid（行列模板、间距、内边距）；子控件通过 `parentId` 归属，画布/仿真/导出共用布局引擎；导出为真实 `lv_obj_set_flex_flow` / `lv_obj_set_flex_align` / `lv_obj_set_grid_dsc_array` / `lv_obj_set_grid_cell`。
 - **设计令牌与主题**：11 个颜色令牌（page/panel/surface/text/muted/primary/success/warning/danger/border/track），内置深色工业 / 浅色车间 / 高对比度 3 套主题，可新建/重命名/删除/改色；控件颜色可直接选择 `@token`，导出时静态解析为十六进制并生成 `ui_theme.h`（含 `UI_THEME_NAME` 与 `UI_COLOR_*` 宏）。
 - 深色/浅色编辑器主题、面板宽度调整与显隐、自适应/缩放/平移画布、点阵网格、对齐吸附、智能参考线、框选与多选、拖拽添加控件、图层排序/锁定/隐藏/重命名、复制/粘贴/原地复制/删除、方向键微调、撤销/重做（60 步）、对齐/分布、屏幕预设（480×272 / 800×480 / 自定义 64–4096、横竖屏、RGB565）。
@@ -108,8 +130,8 @@ D:\TouchUI Studio
 - **API Key 仅保存在当前浏览器 localStorage（键名 `touchui.ai.v1`）**，不写入工程 JSON、快照或导出 ZIP；但可被访问该浏览器配置的人读取，共用电脑请用完点击「清除 Key」。AI 功能需要联网并依赖所选服务允许浏览器跨域（CORS）；模型输出质量取决于模型与提示词，校验不通过的工程不会被应用。
 
 **实时仿真器**
-- 运行时引擎驱动变量模拟（含 CSV/表达式）、事件/动作、**逻辑流程**、只读与双向绑定、页面导航历史；新控件可交互（表格/日历翻月选日/滚轮滚动/列表项选中/二维码显示）。
-- 调试面板：事件日志、变量监控、控件状态、C 函数调用统计、**流程执行统计**、**通信连接与请求帧预览**；暂停/继续、单步 0.1 s、重置、退出。
+- 运行时引擎驱动变量模拟（含 CSV/表达式）、事件/动作、**逻辑流程**、只读与双向绑定、**陀螺仪仿真映射**、页面导航历史；新控件可交互（表格/日历翻月选日/滚轮滚动/列表项选中/二维码显示、矢量图形 SVG 渲染）。
+- 调试面板：事件日志、变量监控、控件状态、C 函数调用统计、**流程执行统计**、**通信连接与请求帧预览**、**姿态（3D 场景 + 九通道读数）**；暂停/继续、单步 0.1 s、重置、退出。
 - 说明：仿真器不执行 `ui_user.c`（只记录调用次数与日志），绘制是 DOM 近似而非 LVGL 逐像素一致。
 
 **导出 LVGL 8.3 C 工程**
@@ -121,7 +143,8 @@ D:\TouchUI Studio
 **桌面应用（Electron）**
 - 原生 Windows 应用，生产模式加载 `dist/index.html`；`contextIsolation=true`、`nodeIntegration=false`、`sandbox=true`、禁止新窗口与任意外部导航。
 - 原生菜单、原生打开/保存 `.touchui.json` 与导出 ZIP 对话框、单实例锁与命令行传入 JSON 打开、userData 位于 `D:\TouchUI Studio\userdata\electron`、导出默认目录 `D:\TouchUI Studio\exports`。
-- 打包产物：`release\TouchUI Studio-Setup-1.1.0.exe`（NSIS 安装器）、`release\TouchUI Studio-Portable-1.1.0.exe`（便携版）、`release\win-unpacked\`。
+- Web Serial：主进程为默认会话设置串口权限与 `select-serial-port` 选择框（1.2）。
+- 打包产物：`release\TouchUI Studio-Setup-1.2.0.exe`（NSIS 安装器）、`release\TouchUI Studio-Portable-1.2.0.exe`（便携版）、`release\win-unpacked\`（1.2 重新打包，1.1.0 安装包保留在 release 目录时以实际文件为准）。
 
 ## 4. 未实现 / 部分实现（如实列出）
 
@@ -129,12 +152,15 @@ D:\TouchUI Studio
 | --- | --- | --- |
 | 类 Node-RED 的逻辑节点画布 | ✅ 已实现（1.1） | 9 种节点、连线、条件双分支、定时器、延时、调 C、仿真与 LVGL 8.3 导出；不支持循环/子流程/并行、表达式节点（条件仅与常量比较） |
 | AI 服务商接入 | ✅ 已实现（1.1，自带 Key） | OpenAI 兼容 `/chat/completions`，无内置 Key、无离线模型；需联网与 CORS；Key 仅存 localStorage |
-| 插件市场 / 插件系统 | ❌ 未实现 | 无第三方插件加载机制 |
+| 自定义矢量图形 / 图形编辑器 | ✅ 已实现（1.2） | 10 种内置图形 + 自定义多边形/折线、拖拽顶点、扩展中心图形库、三端一致渲染与 LVGL 绘制回调；凹多边形/高顶点凸多边形自动三角剖分；半透明凹填充可能有极细接缝 |
+| 串口调试助手 | ✅ 已实现（1.2） | 回环 Modbus RTU/TCP 从站 + Web Serial 真实串口（Chromium 内核）；不含保存日志到文件、自动重连、DTR/RTS 流控 |
+| 3D 姿态 / 陀螺仪模拟 | ✅ 已实现（1.2，仅仿真） | Canvas 2D 3D 场景 + 9 通道 + 3 种模式 + 变量映射 + 预览姿态面板；不读取真实 IMU，不生成硬件驱动 |
+| 插件市场 / 插件系统 | ❌ 未实现 | 无第三方插件加载机制（1.2 的「扩展中心」是工程内图形库，不是第三方代码插件） |
 | 在线模板市场 / 组件变体 | ❌ 未实现 | 仅内置 3 个离线模板；无在线市场、无主组件/实例变体 |
 | 自动布局（Flex/Grid） | ✅ 已实现（1.1） | 面板 Flex/Grid、子控件归属、画布/仿真/导出统一布局；不支持 wrap 换行、Grid 跨行跨列编辑、嵌套滚动容器 |
 | 设计令牌 / 主题系统 | ⚠️ 部分实现 | 11 个**颜色**令牌 + 多主题 + `ui_theme.h`；字号/圆角/间距令牌未实现，导出不生成运行时主题切换函数 |
 | 通信协议抽象 | ⚠️ 部分实现 | Modbus RTU/TCP 帧编解码 + 点表 + 导出与仿真预览；不含硬件驱动与轮询调度，UART/CAN 仅占位 |
-| 更多控件库 | ⚠️ 部分实现 | 20 种控件（新增 table/calendar/qrcode/roller/list）；无菜单、旋钮、组合仪表、LED 数码管等 |
+| 更多控件库 | ⚠️ 部分实现 | 21 种控件（1.2 新增矢量图形 `shape`；另有 table/calendar/qrcode/roller/list）；无菜单、旋钮、组合仪表、LED 数码管等 |
 | LVGL 9.x 支持 | ❌ 未实现 | 仅面向 LVGL 8.3.x；9.x API 不兼容 |
 | SQLite 工程存储 | ❌ 未替代 | 使用 JSON 文件 + localStorage（自动保存/最近工程/快照） |
 | 16+ 变量类型 / 结构体 / 数组 | ❌ 未实现 | 仍为 int / float / bool / string 四种标量 |
@@ -151,6 +177,8 @@ D:\TouchUI Studio
 - **Flex/Grid 实机布局**：不同 `lv_conf.h`、字体与实际控件文字长度下子项位置可能与 PC 验证夹具不同，请在目标屏确认。
 - **通信与回放**：Modbus RTU/TCP 的串口/网口收发需在 BSP 中调用 `ui_comm_build_request()` / `ui_comm_parse_response()` / `ui_comm_apply_value()` 并组织轮询线程；UART/CAN 自定义协议需自行实现；CSV/表达式回放定时器（10 ms `ui_replay_t`、CSV 间隔）在低主频 MCU 上的定时精度需实测。
 - **逻辑流程**：定时器/延时节点在真实 LVGL 主循环中的触发精度、与触摸事件并发时的执行顺序。
+- **矢量图形实机渲染**：矩形/圆角矩形直接使用 LVGL 对象样式，其余图形为 `LV_EVENT_DRAW_MAIN` 回调矢量绘制；已用真实 LVGL 8.3.11 源码在 PC 上做像素级校验，但**未在真实屏上验证**。低主频 MCU 上复杂图形（尤其 32 段椭圆、28 点心形等被剖分为 26~30 个三角形的图形）每帧会多次调用 `lv_draw_polygon`，建议减少数量或降低顶点数；凹多边形使用不透明填充以避免三角形公共边的抗锯齿细缝。
+- **串口调试**：回环模式只在浏览器内模拟，不能替代真实 RS485/串口设备时序验证；Web Serial 真实串口需要 Chromium 内核浏览器/Electron 桌面版，且在 Windows 上依赖系统串口驱动；未在真实硬件上验证收发时序、断线重连与粘包边界。
 - **AI 助手**：浏览器与 Electron 网络环境下的可达性/证书/CORS；模型输出质量与提示词效果无法自动断言（自动化测试使用本地 mock 接口验证链路，未调用真实 AI 服务）。
 - 实际 Flash/RAM 占用、帧率、触摸手感与长时间稳定性；ARM 交叉编译结果仅为链接期数字（见测试报告）。
 

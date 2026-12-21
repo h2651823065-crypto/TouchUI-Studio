@@ -222,6 +222,29 @@ function createWindow() {
     },
   });
   mainWindow.once('ready-to-show', () => mainWindow.show());
+
+  // Web Serial（串口调试助手真实串口模式）：允许串口权限，并在多设备时弹出原生选择框
+  try {
+    const ses = mainWindow.webContents.session;
+    ses.on('select-serial-port', (event, portList, _wc, callback) => {
+      event.preventDefault();
+      if (!portList || !portList.length) { callback(''); return; }
+      if (portList.length === 1) { callback(portList[0].portId); return; }
+      const shown = portList.slice(0, 8);
+      const buttons = shown.map((p) => p.displayName || p.portName || p.portId);
+      buttons.push('取消');
+      const idx = dialog.showMessageBoxSync(mainWindow, {
+        type: 'question', title: '选择串口设备', message: '检测到多个串口设备，请选择要打开的设备：',
+        buttons, cancelId: buttons.length - 1, noLink: true,
+      });
+      callback(idx >= 0 && idx < shown.length ? shown[idx].portId : '');
+    });
+    ses.on('serial-port-added', (event) => { event.preventDefault(); });
+    ses.on('serial-port-removed', (event) => { event.preventDefault(); });
+    ses.setPermissionCheckHandler(() => true);
+    ses.setDevicePermissionHandler((details) => details.deviceType === 'serial');
+  } catch { /* 某些平台不支持 Web Serial 时忽略 */ }
+
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.webContents.on('will-navigate', (event, url) => {
     const devUrl = process.env.VITE_DEV_SERVER_URL;

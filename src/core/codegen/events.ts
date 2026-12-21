@@ -264,9 +264,7 @@ static void ui_events_execute(uint32_t event_id, lv_event_t * e)
 {
     LV_UNUSED(e);
     switch(event_id) {
-${cases.length ? cases.join('\n') : '    default: break;'}
-    default:
-        break;
+${cases.length ? cases.join('\n') + '\n    default:\n        break;' : '    default: break;'}
     }
 }
 

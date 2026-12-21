@@ -4,13 +4,15 @@ import { cloneDefaultThemes, defaultUserCode, PALETTE, structuredCloneSafe } fro
 import { cloneTokens, TOKEN_DEFS } from './theme';
 import { validateFlows } from './flows';
 import { tryParseExpr } from './expr';
+import { isRotatableShape, sanitizeCustomShape, SHAPE_KINDS } from './shapes';
+import { IMU_CHANNELS, sanitizeImuSim } from './imu';
 
 export const PROJECT_FILE_EXT = '.touchui.json';
 export const AUTOSAVE_KEY = 'touchui.autosave.v1';
 export const SNAPSHOTS_KEY = 'touchui.snapshots.v1';
 export const RECENT_KEY = 'touchui.recent.v1';
 
-const WIDGET_TYPES: WidgetType[] = ['label', 'button', 'image', 'switch', 'slider', 'bar', 'arc', 'led', 'value', 'dropdown', 'checkbox', 'panel', 'chart', 'textarea', 'keypad', 'table', 'calendar', 'qrcode', 'roller', 'list'];
+const WIDGET_TYPES: WidgetType[] = ['label', 'button', 'image', 'switch', 'slider', 'bar', 'arc', 'led', 'value', 'dropdown', 'checkbox', 'panel', 'chart', 'textarea', 'keypad', 'table', 'calendar', 'qrcode', 'roller', 'list', 'shape'];
 const FLOW_NODE_TYPES = ['trigger', 'timer', 'condition', 'set_var', 'set_text', 'goto_page', 'call_c', 'log', 'delay'] as const;
 
 const ActionSchema = z.discriminatedUnion('type', [
@@ -255,6 +257,28 @@ export function validateProject(project: Project): ValidationIssue[] {
         if (rows < 1 || rows > 64) issues.push({ level: 'warning', message: `${where} 的表格行数应在 1~64 之间` });
         if (cols < 1 || cols > 16) issues.push({ level: 'warning', message: `${where} 的表格列数应在 1~16 之间` });
       }
+      if (w.type === 'shape') {
+        const sk = w.shapeKind ?? 'star';
+        if (!SHAPE_KINDS.includes(sk)) {
+          issues.push({ level: 'error', message: `${where} 的图形种类非法：${String(sk)}` });
+        } else {
+          if (!isRotatableShape(sk) && Math.abs(w.shapeRotation ?? 0) > 0.01) {
+            issues.push({ level: 'warning', message: `${where} 为矩形/圆角矩形，LVGL 8.3 不支持旋转，导出时将忽略旋转角度` });
+          }
+          if (sk === 'polygon') {
+            const pts = w.shapePoints ?? [];
+            if (pts.length < 3) issues.push({ level: 'warning', message: `${where} 的自定义多边形至少需要 3 个顶点` });
+            else if (pts.length > 96) issues.push({ level: 'warning', message: `${where} 的多边形顶点过多（最多 96 个），导出时只取前 96 个` });
+            for (const p of pts) {
+              if (!Array.isArray(p) || !Number.isFinite(p[0]) || !Number.isFinite(p[1]) || p[0] < 0 || p[0] > 1 || p[1] < 0 || p[1] > 1) {
+                issues.push({ level: 'warning', message: `${where} 的多边形顶点应位于 0~1 归一化范围内` });
+                break;
+              }
+            }
+          }
+        }
+        if (Math.abs(w.shapeRotation ?? 0) > 360) issues.push({ level: 'warning', message: `${where} 的旋转角度建议在 0~360 之间` });
+      }
       let cur = w.parentId ?? null;
       let guard = 0;
       const seen = new Set<string>([w.id]);
@@ -281,6 +305,25 @@ export function validateProject(project: Project): ValidationIssue[] {
     if (new Set(flow.nodes.map((n) => n.id)).size !== flow.nodes.length) issues.push({ level: 'error', message: `流程「${flow.name}」存在重复节点 ID` });
   }
   for (const msg of validateFlows(project)) issues.push({ level: 'warning', message: msg });
+
+  // 自定义图形库（扩展）校验
+  const customShapeIds = new Set<string>();
+  for (const cs of project.customShapes ?? []) {
+    if (customShapeIds.has(cs.id)) issues.push({ level: 'error', message: `自定义图形 ID 重复：${cs.id}` });
+    customShapeIds.add(cs.id);
+    if (!Array.isArray(cs.points) || cs.points.length < 2) issues.push({ level: 'warning', message: `自定义图形「${cs.name}」至少需要 2 个顶点` });
+  }
+
+  // 3D 姿态 / 陀螺仪模拟映射校验（仅仿真配置，映射失效只告警）
+  const imu = project.imuSim;
+  if (imu) {
+    for (const ch of IMU_CHANNELS) {
+      const vid = imu[ch.configField];
+      if (typeof vid === 'string' && vid && !varIds.has(vid)) {
+        issues.push({ level: 'warning', message: `3D 姿态模拟的「${ch.label}」通道映射了不存在的变量` });
+      }
+    }
+  }
   return issues;
 }
 
@@ -312,6 +355,13 @@ export function normalizeProject(raw: unknown): { project: Project; warnings: st
     edges: (f.edges ?? []).map((e) => ({ ...e, port: (e.port === 'true' || e.port === 'false' ? e.port : 'out') as Flow['edges'][number]['port'] })),
   }));
   const comm = { connections: ((parsed.comm?.connections ?? []) as unknown as Project['comm']['connections']).map((c) => ({ ...c })) };
+  const rawCustomShapes = (parsed as { customShapes?: unknown }).customShapes;
+  const customShapes = Array.isArray(rawCustomShapes)
+    ? rawCustomShapes
+      .filter((s): s is { id: string } => !!s && typeof s === 'object' && typeof (s as { id?: unknown }).id === 'string')
+      .map((s) => sanitizeCustomShape(s as { id: string } & Record<string, unknown>))
+    : [];
+  const imuSim = sanitizeImuSim((parsed as { imuSim?: unknown }).imuSim);
   const project: Project = {
     schemaVersion: 1,
     id: typeof anyRaw.id === 'string' ? anyRaw.id : `proj_${Date.now().toString(36)}`,
@@ -328,6 +378,8 @@ export function normalizeProject(raw: unknown): { project: Project; warnings: st
     activeThemeId,
     flows,
     comm,
+    customShapes,
+    imuSim,
   };
   return { project, warnings };
 }

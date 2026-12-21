@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Stage, Layer, Rect as KRect, Line, Group } from 'react-konva';
+import { Stage, Layer, Rect as KRect, Line, Group, Circle } from 'react-konva';
 import { MousePointer2, Hand, Grid3X3, Magnet, Scan, ZoomIn, ZoomOut, Maximize } from 'lucide-react';
 import { useEditor } from '../store/editorStore';
 import type { Asset, Guide, Widget, WidgetType } from '../types';
@@ -8,12 +8,14 @@ import { rectsBounds, resizeRect, snapMove, clampRectToScreen, type Rect, type R
 import { computePageLayout } from '../core/layout';
 import { getActiveTheme, resolvePageColors } from '../core/theme';
 import WidgetNode from './KonvaWidget';
+import { baseShapePoints, clamp01, hasEditableVertices, rotatePoints, shapeGeometry, shapeKindOf, shapeRotationOf, type NormPoint } from '../core/shapes';
 
 type DragCtx =
   | { kind: 'move'; startX: number; startY: number; startRects: Record<string, Rect>; clickedId: string; wasSelected: boolean; moved: boolean; dx: number; dy: number }
   | { kind: 'resize'; id: string; dir: ResizeDir; startRect: Rect; startX: number; startY: number; moved: boolean; rect: Rect }
   | { kind: 'pan'; startClientX: number; startClientY: number; startPan: { x: number; y: number } }
-  | { kind: 'marquee'; startX: number; startY: number; baseIds: string[]; moved: boolean };
+  | { kind: 'marquee'; startX: number; startY: number; baseIds: string[]; moved: boolean }
+  | { kind: 'vertex'; id: string; index: number; rect: Rect; rotation: number; basePoints: NormPoint[]; startPoints: NormPoint[]; moved: boolean };
 
 const HANDLE_DIRS: ResizeDir[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
 const CURSORS: Record<ResizeDir, string> = { n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize', ne: 'nesw-resize', sw: 'nesw-resize', nw: 'nwse-resize', se: 'nwse-resize' };
@@ -82,6 +84,7 @@ export default function DesignCanvas() {
   const [spaceDown, setSpaceDown] = useState(false);
   const [cursor, setCursor] = useState('default');
   const [dragging, setDragging] = useState(false);
+  const [activeVertex, setActiveVertex] = useState<number | null>(null);
 
   const page = project.pages.find((p) => p.id === activePageId) ?? project.pages[0];
   const { width: W, height: H } = screenDims(project.screen);
@@ -133,6 +136,16 @@ export default function DesignCanvas() {
 
   const singleSelected = selectedIds.length === 1 ? page.widgets.find((w) => w.id === selectedIds[0]) : undefined;
   const singleRect = singleSelected ? (effRects.get(singleSelected.id) ?? { x: singleSelected.x, y: singleSelected.y, w: singleSelected.w, h: singleSelected.h }) : null;
+  useEffect(() => { setActiveVertex(null); }, [singleSelected?.id]);
+
+  // 图形顶点编辑：仅选中单个可编辑顶点的图形控件（多边形 / 自定义折线）且未锁定时显示手柄
+  const editableShape = singleSelected && singleSelected.type === 'shape' && hasEditableVertices(singleSelected) && !singleSelected.locked ? singleSelected : undefined;
+  const editableBasePoints: NormPoint[] = editableShape
+    ? ((editableShape.shapePoints && editableShape.shapePoints.length >= (shapeKindOf(editableShape) === 'polygon' ? 3 : 2))
+      ? editableShape.shapePoints.map(([x, y]) => [clamp01(x), clamp01(y)] as NormPoint)
+      : baseShapePoints(editableShape))
+    : [];
+  const editableVertexPoints: NormPoint[] = editableShape ? shapeGeometry(editableShape).points : [];
 
   const toDesign = useCallback((clientX: number, clientY: number) => {
     const rect = containerRef.current!.getBoundingClientRect();
@@ -213,6 +226,21 @@ export default function DesignCanvas() {
     return null;
   }, [singleSelected, singleRect]);
 
+  const hitVertex = useCallback((p: { x: number; y: number }): number | null => {
+    if (!editableShape || !singleRect) return null;
+    const st = useEditor.getState();
+    const tol = 9 / st.zoom;
+    let best: number | null = null;
+    let bestDist = Infinity;
+    editableVertexPoints.forEach(([nx, ny], i) => {
+      const vx = singleRect.x + nx * singleRect.w;
+      const vy = singleRect.y + ny * singleRect.h;
+      const d = Math.hypot(p.x - vx, p.y - vy);
+      if (d <= tol && d < bestDist) { best = i; bestDist = d; }
+    });
+    return best;
+  }, [editableShape, singleRect, editableVertexPoints]);
+
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 && e.button !== 1) return;
     const st = useEditor.getState();
@@ -222,6 +250,21 @@ export default function DesignCanvas() {
       ctxRef.current = { kind: 'pan', startClientX: e.clientX, startClientY: e.clientY, startPan };
       setCursor('grabbing');
       setDragging(true);
+      containerRef.current?.setPointerCapture(e.pointerId);
+      e.preventDefault();
+      return;
+    }
+    // 0) 图形顶点手柄（优先于缩放手柄）
+    const vIdx = hitVertex(p);
+    if (vIdx !== null && editableShape && singleRect) {
+      const startPoints = editableBasePoints.map(([x, y]) => [x, y] as NormPoint);
+      ctxRef.current = {
+        kind: 'vertex', id: editableShape.id, index: vIdx, rect: { ...singleRect },
+        rotation: shapeRotationOf(editableShape), basePoints: startPoints, startPoints, moved: false,
+      };
+      setActiveVertex(vIdx);
+      setDragging(true);
+      setCursor('grabbing');
       containerRef.current?.setPointerCapture(e.pointerId);
       e.preventDefault();
       return;
@@ -294,6 +337,7 @@ export default function DesignCanvas() {
     const ctx = ctxRef.current;
     if (!ctx) {
       if (tool === 'pan' || spaceDown) { setCursor('grab'); return; }
+      if (hitVertex(p) !== null) { setCursor('crosshair'); return; }
       const hd = hitHandle(p);
       if (hd) { setCursor(CURSORS[hd]); return; }
       const hit = hitWidget(p);
@@ -332,6 +376,24 @@ export default function DesignCanvas() {
       draftSet({ [ctx.id]: rect });
       return;
     }
+    if (ctx.kind === 'vertex') {
+      ctx.moved = true;
+      let nx = clamp01((p.x - ctx.rect.x) / Math.max(1, ctx.rect.w));
+      let ny = clamp01((p.y - ctx.rect.y) / Math.max(1, ctx.rect.h));
+      if (ctx.rotation) {
+        const inv = rotatePoints([[nx, ny]], -ctx.rotation, 0.5, 0.5)[0];
+        nx = clamp01(inv[0]);
+        ny = clamp01(inv[1]);
+      }
+      const rounded: NormPoint = [Math.round(nx * 1000) / 1000, Math.round(ny * 1000) / 1000];
+      const next = ctx.startPoints.map((pt, i) => (i === ctx.index ? rounded : pt));
+      const target = page.widgets.find((w) => w.id === ctx.id);
+      if (target) {
+        // 拖动过程中不写入撤销历史（history=false），一次撤销即可回到拖动前
+        st.updateWidget(ctx.id, { shapeKind: shapeKindOf(target), shapePoints: next.map(([x, y]) => [x, y] as [number, number]) }, false);
+      }
+      return;
+    }
     if (ctx.kind === 'marquee') {
       const x = Math.min(ctx.startX, p.x), y = Math.min(ctx.startY, p.y);
       const w = Math.abs(p.x - ctx.startX), h = Math.abs(p.y - ctx.startY);
@@ -367,6 +429,8 @@ export default function DesignCanvas() {
       draftSet({});
     } else if (ctx.kind === 'resize') {
       if (ctx.moved && ctx.rect) useEditor.getState().updateWidget(ctx.id, { x: ctx.rect.x, y: ctx.rect.y, w: ctx.rect.w, h: ctx.rect.h });
+      draftSet({});
+    } else if (ctx.kind === 'vertex') {
       draftSet({});
     }
     setCursor(useEditor.getState().mode === 'design' && tool === 'pan' ? 'grab' : 'default');
@@ -451,6 +515,23 @@ export default function DesignCanvas() {
             const hp = handlePoint(singleRect, dir);
             return (
               <KRect key={dir} x={hp.x - handleSize / 2} y={hp.y - handleSize / 2} width={handleSize} height={handleSize} fill="#ffffff" stroke="#2563eb" strokeWidth={1.2 / zoom} cornerRadius={1.5 / zoom} listening={false} />
+            );
+          })}
+          {editableShape && singleRect && editableVertexPoints.map(([nx, ny], i) => {
+            const vx = singleRect.x + nx * singleRect.w;
+            const vy = singleRect.y + ny * singleRect.h;
+            const r = (activeVertex === i ? 5.5 : 4.5) / zoom;
+            return (
+              <Circle
+                key={`vertex-${i}`}
+                x={vx}
+                y={vy}
+                radius={r}
+                fill={activeVertex === i ? '#f59e0b' : '#ffffff'}
+                stroke="#2563eb"
+                strokeWidth={1.4 / zoom}
+                listening={false}
+              />
             );
           })}
           {marquee && <KRect x={marquee.x} y={marquee.y} width={marquee.w} height={marquee.h} fill="rgba(59,130,246,0.12)" stroke="#60a5fa" strokeWidth={1 / zoom} dash={[4 / zoom, 3 / zoom]} />}

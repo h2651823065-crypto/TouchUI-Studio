@@ -4,6 +4,7 @@ import type { GenContext, WidgetGen } from './context';
 import { widgetFontSize } from './context';
 import { bindingAttachSupported, bindingSupported } from './variables';
 import { cInt, cString, hexToLvColor, percentToOpa } from './util';
+import { isConvexPolygon, shapeGeometry, shapeKindOf, triangulatePolygon, type NormPoint } from '../shapes';
 
 const KEY_ROWS = [
   ['7', '8', '9'],
@@ -144,6 +145,131 @@ function keypadCallback(cg: WidgetGen, ctx: GenContext): string {
     const char * key = (const char *)lv_event_get_user_data(e);
     ui_keypad_apply(${targetPtr}, key);
 }`;
+}
+
+function fmtShapeCoord(n: number): string {
+  return n.toFixed(4);
+}
+
+/**
+ * 生成矢量图形的 LVGL 绘制回调（LV_EVENT_DRAW_MAIN）。
+ * - polygon：先用 lv_draw_polygon 填充（LVGL 8.3 的多边形接口本质是“用多边形裁剪 lv_draw_rect”，
+ *   不产生沿多边形边缘的描边），再用 lv_draw_line 逐边绘制描边；
+ * - line：逐段 lv_draw_line（支持开放折线与任意旋转）；
+ * - arrow：箭杆逐段画线 + 箭头多边形填充。
+ * 顶点在设计器内已按旋转角旋转并归一化到 0..1，运行时乘以对象实际宽高。
+ *
+ * LVGL 8.3 的两个硬限制决定填充策略：
+ * 1) lv_draw_sw_polygon 注释明确 “Only convex polygons are supported”；
+ * 2) 它同时向掩码列表添加每条边的线段掩码，而 lv_draw_mask 的静态槽位 _LV_MASK_MAX_NUM 仅 16 个
+ *    （列表靠首个空槽结束，16 个槽全满会导致 lv_draw_mask_apply 越界读取崩溃）。
+ * 因此：顶点数 ≤ 8 的凸多边形直接单次 lv_draw_polygon；其余情况（凹多边形或顶点较多的凸多边形，
+ * 如 32 段椭圆）一律用耳切法剖分为三角形（每个三角形仅 3 条边掩码）逐个填充。
+ */
+function shapeDrawCallback(cg: WidgetGen, cb: string): string {
+  const w = cg.widget;
+  const g = shapeGeometry(w);
+  const op = Math.max(0, Math.min(100, w.opacity)) / 100;
+  const fillOpa = Math.round((Math.max(0, Math.min(100, w.bgOpacity)) / 100) * op * 255);
+  const strokeOpa = Math.round(op * 255);
+  const strokeW = Math.max(1, Math.round(w.borderWidth || 0));
+  const L: string[] = [];
+  const ptExpr = (p: NormPoint) => `{ (lv_coord_t)(c.x1 + w * ${fmtShapeCoord(p[0])}f), (lv_coord_t)(c.y1 + h * ${fmtShapeCoord(p[1])}f) }`;
+  const pushPoints = (name: string, pts: NormPoint[], indent: string) => {
+    L.push(`${indent}lv_point_t ${name}[${pts.length}] = {`);
+    for (const p of pts) L.push(`${indent}    ${ptExpr(p)},`);
+    L.push(`${indent}};`);
+  };
+  const pushStrokeDsc = () => {
+    L.push(`    lv_draw_line_dsc_t stroke;`);
+    L.push(`    lv_draw_line_dsc_init(&stroke);`);
+    L.push(`    stroke.color = lv_color_hex(${hexToLvColor(w.borderColor)});`);
+    L.push(`    stroke.width = ${strokeW};`);
+    L.push(`    stroke.opa = (lv_opa_t)${strokeOpa};`);
+    L.push(`    stroke.round_start = 1;`);
+    L.push(`    stroke.round_end = 1;`);
+  };
+  const pushSegments = (pts: NormPoint[], closed: boolean) => {
+    pushPoints('pts', pts, '    ');
+    L.push(`    for(uint16_t i = 0; i + 1 < ${pts.length}; i++) {`);
+    L.push(`        lv_draw_line(draw_ctx, &stroke, &pts[i], &pts[i + 1]);`);
+    L.push(`    }`);
+    if (closed) L.push(`    lv_draw_line(draw_ctx, &stroke, &pts[${pts.length - 1}], &pts[0]);`);
+  };
+
+  L.push(`static void ${cb}(lv_event_t * e)`);
+  L.push(`{`);
+  L.push(`    lv_obj_t * obj = lv_event_get_target(e);`);
+  L.push(`    lv_draw_ctx_t * draw_ctx = lv_event_get_draw_ctx(e);`);
+  L.push(`    lv_area_t c = obj->coords;`);
+  L.push(`    lv_coord_t w = lv_area_get_width(&c);`);
+  L.push(`    lv_coord_t h = lv_area_get_height(&c);`);
+  L.push(`    (void)obj; (void)w; (void)h;`);
+
+  if (g.kind === 'polygon') {
+    if (w.bgOpacity > 0 && fillOpa > 0) {
+      L.push(`    {`);
+      L.push(`        lv_draw_rect_dsc_t fill;`);
+      L.push(`        lv_draw_rect_dsc_init(&fill);`);
+      L.push(`        fill.bg_color = lv_color_hex(${hexToLvColor(w.bgColor)});`);
+      L.push(`        fill.bg_opa = (lv_opa_t)${fillOpa};`);
+      if (g.points.length <= 8 && isConvexPolygon(g.points)) {
+        // 低顶点凸多边形：单次 lv_draw_polygon（同时激活的边掩码 ≤ 8 个，远低于 LVGL 的 16 槽上限）
+        pushPoints('pts', g.points, '        ');
+        L.push(`        lv_draw_polygon(draw_ctx, &fill, pts, ${g.points.length});`);
+      } else {
+        // 凹多边形或顶点较多的凸多边形（如 32 段椭圆）：耳切法剖分为三角形后逐个填充
+        const tris = triangulatePolygon(g.points);
+        if (tris.length > 0) {
+          const flat: NormPoint[] = [];
+          for (const t of tris) flat.push(t[0], t[1], t[2]);
+          pushPoints('tris', flat, '        ');
+          L.push(`        /* 三角剖分：${tris.length} 个三角形（lv_draw_polygon 仅支持凸多边形，且同时激活的掩码上限为 15） */`);
+          L.push(`        for(uint16_t ti = 0; ti + 2 < ${flat.length}; ti += 3) {`);
+          L.push(`            lv_draw_polygon(draw_ctx, &fill, &tris[ti], 3);`);
+          L.push(`        }`);
+        } else {
+          // 退化 / 自交到无法剖分：不填充，仅保留描边，避免错误填充
+          pushPoints('pts', g.points, '        ');
+          L.push(`        (void)pts;`);
+        }
+      }
+      L.push(`    }`);
+    }
+    if (w.borderWidth > 0 && strokeOpa > 0) {
+      pushStrokeDsc();
+      L.push(`    {`);
+      pushSegments(g.points, true);
+      L.push(`    }`);
+    }
+  } else if (g.kind === 'line') {
+    if (w.borderWidth > 0 && strokeOpa > 0) {
+      pushStrokeDsc();
+      L.push(`    {`);
+      pushSegments(g.points, false);
+      L.push(`    }`);
+    }
+  } else if (g.kind === 'arrow') {
+    if (w.borderWidth > 0 && strokeOpa > 0) {
+      pushStrokeDsc();
+      L.push(`    {`);
+      pushPoints('shaft', g.points, '        ');
+      L.push(`        lv_draw_line(draw_ctx, &stroke, &shaft[0], &shaft[1]);`);
+      L.push(`    }`);
+    }
+    if (g.head && w.bgOpacity > 0 && fillOpa > 0) {
+      L.push(`    {`);
+      L.push(`        lv_draw_rect_dsc_t head;`);
+      L.push(`        lv_draw_rect_dsc_init(&head);`);
+      L.push(`        head.bg_color = lv_color_hex(${hexToLvColor(w.bgColor)});`);
+      L.push(`        head.bg_opa = (lv_opa_t)${fillOpa};`);
+      pushPoints('hpts', g.head, '        ');
+      L.push(`        lv_draw_polygon(draw_ctx, &head, hpts, ${g.head.length});`);
+      L.push(`    }`);
+    }
+  }
+  L.push(`}`);
+  return L.join('\n');
 }
 
 function genWidget(cg: WidgetGen, ctx: GenContext): { staticLines: string[]; lines: string[] } {
@@ -673,6 +799,36 @@ function genWidget(cg: WidgetGen, ctx: GenContext): { staticLines: string[]; lin
       });
       for (const s of commonOpacityLines(w)) L.push('    ' + s);
       for (const s of bindLines(cg, ctx, 'o')) L.push('    ' + s);
+      L.push(`}`);
+      break;
+    }
+    case 'shape': {
+      const kind = shapeKindOf(w);
+      L.push(`${o} = lv_obj_create(${parent});`);
+      L.push(`{`);
+      L.push(`    lv_obj_t * o = ${o};`);
+      L.push(`    ${pos}`);
+      L.push(`    ${size}`);
+      L.push(`    lv_obj_clear_flag(o, LV_OBJ_FLAG_SCROLLABLE);`);
+      if (kind === 'rect' || kind === 'roundRect') {
+        // 矩形 / 圆角矩形：直接使用 LVGL 对象样式（支持圆角与阴影）
+        const radius = kind === 'roundRect' ? Math.max(0, Math.round(w.radius || 12)) : 0;
+        for (const s of boxStyleLines({ ...w, radius })) L.push('    ' + s);
+        for (const s of commonOpacityLines(w)) L.push('    ' + s);
+        for (const s of bindLines(cg, ctx, 'o')) L.push('    ' + s);
+      } else {
+        // 其余图形：透明对象 + LV_EVENT_DRAW_MAIN 矢量绘制回调（不占绘制缓冲）
+        const cb = `ui_shape_${cg.uid}_draw_cb`;
+        staticLines.push(shapeDrawCallback(cg, cb));
+        L.push(`    lv_obj_set_style_bg_opa(o, LV_OPA_TRANSP, 0);`);
+        L.push(`    lv_obj_set_style_border_width(o, 0, 0);`);
+        L.push(`    lv_obj_set_style_pad_all(o, 0, 0);`);
+        L.push(`    lv_obj_set_style_radius(o, 0, 0);`);
+        L.push(`    lv_obj_add_event_cb(o, ${cb}, LV_EVENT_DRAW_MAIN, NULL);`);
+        // 透明度已写入绘制样式（不再设置对象 opa，避免重复叠加）
+        if (!w.visible) L.push(`    lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);`);
+        for (const s of bindLines(cg, ctx, 'o')) L.push('    ' + s);
+      }
       L.push(`}`);
       break;
     }

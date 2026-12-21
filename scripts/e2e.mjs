@@ -664,6 +664,207 @@ async function main() {
     check(!aiSavedRaw.includes('sk-e2e-secret-key') && !aiSavedRaw.includes(mockBase), '保存的工程 JSON 不包含 API Key 与接口地址');
     await page.unroute('**/mock-ai/v1/chat/completions');
 
+    section('11. 1.2 新功能：自定义图形编辑器 / 串口调试 / 3D 姿态与陀螺仪模拟');
+    // ---- 11.1 新建 1.2 测试工程并准备变量 ----
+    await page.click('[data-testid="menu-file"]');
+    await page.click('[data-testid="menu-new"]');
+    await page.waitForSelector('[data-testid="modal-newproject"]');
+    await page.click('[data-testid="newproject-blank"]');
+    await page.fill('[data-testid="newproject-name"]', 'E2E 1.2 集成工程');
+    await page.click('[data-testid="preset-800x480"]');
+    await page.click('[data-testid="newproject-create"]');
+    await page.waitForSelector('[data-testid="modal-newproject"]', { state: 'detached' });
+    await page.waitForTimeout(300);
+    check((await pageCount()) === 1 && (await widgetCount()) === 0, '新建 1.2 空白工程（1 页 / 0 控件 / 800×480）');
+    await page.click('[data-testid="tab-variables"]');
+    await page.waitForTimeout(150);
+    await page.click('[data-testid="add-variable"]');
+    await page.click('[data-testid="add-variable"]');
+    await page.waitForTimeout(200);
+    check((await page.locator('[data-testid^="var-card-"]').count()) === 2, '新建 2 个变量用于陀螺仪通道映射');
+    await page.click('[data-testid="tab-controls"]');
+
+    // ---- 11.2 扩展中心：自定义图形库 + 矢量编辑器 ----
+    await page.click('[data-testid="tb-extensions"]');
+    await page.waitForSelector('[data-testid="modal-extensions"]');
+    check((await page.locator('[data-testid="ext-shape-list"] .ext-lib-item').count()) === 0, '新工程自定义图形库初始为空');
+    check((await page.locator('[data-testid^="ext-vertex-"]').count()) === 7 && (await page.inputValue('[data-testid="ext-name"]')) === '标注框', '矢量编辑器默认载入「标注框」预设（7 个顶点）');
+    await page.click('[data-testid="ext-preset-2"]');
+    await page.waitForTimeout(150);
+    check((await page.locator('[data-testid="ext-shape-list"] .ext-lib-item').count()) === 1 && (await page.inputValue('[data-testid="ext-name"]')) === '心形', '从预设添加「心形」到图形库');
+    check((await page.locator('[data-testid^="ext-vertex-"]').count()) === 28, '心形载入 28 个归一化顶点');
+    await page.click('[data-testid="ext-mode-add"]');
+    const edBox = await page.locator('[data-testid="ext-editor"]').boundingBox();
+    await page.mouse.click(edBox.x + edBox.width * 0.5, edBox.y + edBox.height * 0.5);
+    await page.waitForTimeout(150);
+    check((await page.locator('[data-testid^="ext-vertex-"]').count()) === 29, '添加顶点模式点击画布追加顶点（29 个）');
+    check((await page.locator('[data-testid="ext-vx"]').count()) === 1, '新增顶点自动选中并显示坐标输入');
+    await page.fill('[data-testid="ext-vx"]', '0.52');
+    await page.fill('[data-testid="ext-vy"]', '0.48');
+    await page.waitForTimeout(120);
+    check((await page.inputValue('[data-testid="ext-vx"]')) === '0.52' && (await page.inputValue('[data-testid="ext-vy"]')) === '0.48', '右侧坐标输入精确编辑选中顶点');
+    await page.click('[data-testid="ext-remove-vertex"]');
+    await page.waitForTimeout(120);
+    check((await page.locator('[data-testid^="ext-vertex-"]').count()) === 28, '删点恢复 28 个顶点');
+    await page.click('[data-testid="ext-mode-move"]');
+    await page.click('[data-testid="ext-vertex-9"]');
+    const vx0 = await page.inputValue('[data-testid="ext-vx"]');
+    const vBox = await page.locator('[data-testid="ext-vertex-9"]').boundingBox();
+    await page.mouse.move(vBox.x + vBox.width / 2, vBox.y + vBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(vBox.x + vBox.width / 2 + 18, vBox.y + vBox.height / 2 + 14, { steps: 6 });
+    await page.mouse.up();
+    await page.waitForTimeout(150);
+    const vx1 = await page.inputValue('[data-testid="ext-vx"]');
+    check(vx1 !== vx0, '矢量编辑器内拖拽顶点改变坐标', `${vx0} -> ${vx1}`);
+    await page.fill('[data-testid="ext-name"]', '心形徽标');
+    await page.click('[data-testid="ext-save"]');
+    await page.waitForTimeout(200);
+    check((await page.locator('[data-testid="ext-shape-list"]').innerText()).includes('心形徽标'), '保存自定义图形到图形库');
+    await page.click('[data-testid="ext-closed-false"]');
+    await page.click('[data-testid="ext-insert"]');
+    await page.waitForSelector('[data-testid="modal-extensions"]', { state: 'detached' });
+    await page.waitForTimeout(300);
+    check((await widgetCount()) === 1 && (await selectedCount()) === 1, '自定义图形插入画布生成 shape 控件并自动选中');
+    check((await page.inputValue('[data-testid="shape-kind"]')) === 'line', '开放图形插入为 line 折线控件');
+    check((await page.inputValue('[data-testid="shape-points-editor"]')).trim().split('\n').length === 28, '折线控件保留 28 个顶点');
+
+    // ---- 11.3 图形属性编辑 + 设计画布顶点手柄拖拽 ----
+    await page.selectOption('[data-testid="shape-kind"]', 'polygon');
+    await page.waitForTimeout(150);
+    await page.fill('[data-testid="shape-points-editor"]', '0.500, 0.050\n0.950, 0.500\n0.500, 0.950\n0.050, 0.500');
+    await page.locator('[data-testid="shape-points-editor"]').blur();
+    await page.waitForTimeout(200);
+    const ptsText = await page.inputValue('[data-testid="shape-points-editor"]');
+    check(ptsText.trim().split('\n').length === 4 && ptsText.includes('0.950, 0.500'), '顶点文本编辑为 4 点菱形并保存', ptsText.replace(/\n/g, ' | '));
+    // 画布顶点手柄拖拽：先切到 100% 缩放，按 fit/zoom100 公式换算屏幕坐标
+    await page.click('.zoom-label');
+    await page.waitForTimeout(250);
+    const vertexScreen = await page.evaluate(() => {
+      const c = document.querySelector('[data-testid="canvas"]');
+      const r = c.getBoundingClientRect();
+      const panX = Math.round((c.clientWidth - 800) / 2);
+      const panY = Math.round((c.clientHeight - 480) / 2);
+      // 新插入的 shape 控件：x=330, y=180, w=140, h=120；顶点 0 归一化 (0.5, 0.05)
+      return { x: r.left + panX + 330 + 0.5 * 140, y: r.top + panY + 180 + 0.05 * 120 };
+    });
+    await page.mouse.move(vertexScreen.x, vertexScreen.y);
+    await page.mouse.down();
+    await page.mouse.move(vertexScreen.x + 30, vertexScreen.y + 40, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForTimeout(250);
+    const firstLine = (await page.inputValue('[data-testid="shape-points-editor"]')).trim().split('\n')[0];
+    const firstPt = firstLine.split(',').map((n) => Number(n.trim()));
+    check(Math.abs(firstPt[0] - 0.714) < 0.03 && Math.abs(firstPt[1] - 0.383) < 0.04, '设计画布拖拽顶点手柄更新归一化顶点', firstLine);
+    // 旋转角度
+    await page.locator('[data-testid="shape-rotation-range"]').evaluate((el) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      setter.call(el, '30');
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await page.waitForTimeout(200);
+    const rotNum = await page.locator('.field-row').filter({ has: page.locator('label[title="旋转角度"]') }).locator('input[type="number"]').inputValue();
+    check(rotNum === '30', '图形属性面板设置旋转角度 30°', rotNum);
+
+    // ---- 11.4 串口调试：内置回环 Modbus 从站 ----
+    await page.click('[data-testid="tb-serial"]');
+    await page.waitForSelector('[data-testid="modal-serial"]');
+    check((await page.locator('[data-testid="serial-status"]').innerText()) === '回环模拟就绪', '串口调试默认进入回环模拟模式');
+    await page.click('[data-testid="serial-send"]');
+    await page.waitForTimeout(300);
+    const rowDirs = await page.locator('[data-testid="serial-row"]').evaluateAll((els) => els.map((e) => e.getAttribute('data-dir')));
+    check(rowDirs.includes('tx') && rowDirs.includes('rx') && rowDirs.includes('decode'), '回环发送生成 TX / RX / 解码日志', rowDirs.join(','));
+    const decodeText = await page.locator('[data-testid="serial-last-decode"]').innerText();
+    check(decodeText.includes('sim_raw = 25') && decodeText.includes('250'), '响应解码显示原始值 250 与换算值 25', decodeText.replace(/\n/g, ' '));
+    // 非法 HEX：给出输入错误提示并记录错误日志
+    await page.fill('[data-testid="serial-input"]', 'ZZ 01');
+    await page.click('[data-testid="serial-send"]');
+    await page.waitForTimeout(200);
+    check((await page.locator('[data-testid="serial-row"][data-dir="error"]').count()) >= 1 && (await page.locator('.serial-send + .warn-text, .serial-console .warn-text').count()) >= 1, '非法 HEX 输入被拦截并记录错误日志');
+    // 示例帧按钮恢复默认请求帧
+    await page.click('[data-testid="serial-demo"]');
+    await page.waitForTimeout(150);
+    check((await page.inputValue('[data-testid="serial-input"]')) === '01 03 00 00 00 01', '「填入示例请求帧」恢复默认 RTU 帧');
+    // 文本模式发送非 Modbus 数据：回环从站不应答并给出错误提示
+    await page.click('[data-testid="serial-fmt-text"]');
+    await page.fill('[data-testid="serial-input"]', 'HELLO');
+    await page.click('[data-testid="serial-send"]');
+    await page.waitForTimeout(250);
+    const errRows = await page.locator('[data-testid="serial-row"][data-dir="error"]').count();
+    check(errRows >= 2, '文本帧在 Modbus 回环从站上给出未应答错误', String(errRows));
+    await page.click('[data-testid="serial-fmt-hex"]');
+    await page.click('[data-testid="serial-clear"]');
+    await page.waitForTimeout(200);
+    check((await page.locator('[data-testid="serial-row"]').count()) === 0, '清空串口收发日志');
+    // 真实串口模式：无设备时仅切换状态提示，不阻塞界面
+    await page.click('[data-testid="serial-mode-hardware"]');
+    await page.waitForTimeout(150);
+    check((await page.locator('[data-testid="serial-status"]').innerText()) === '真实串口未连接', '切换到真实串口模式显示未连接状态');
+    await page.click('[data-testid="serial-mode-loopback"]');
+    await page.waitForTimeout(120);
+    await page.click('[data-testid="modal-serial"] [data-testid="modal-close"]');
+    await page.waitForSelector('[data-testid="modal-serial"]', { state: 'detached' });
+
+    // ---- 11.5 3D 姿态 / 陀螺仪模拟 ----
+    await page.click('[data-testid="tb-imu"]');
+    await page.waitForSelector('[data-testid="modal-imu"]');
+    check((await page.locator('[data-testid="imu-mode-badge"]').innerText()) === '手动姿态', '陀螺仪模拟默认手动姿态模式');
+    check((await page.locator('[data-testid="imu-roll-value"]').innerText()).startsWith('18.0') && (await page.locator('[data-testid="imu-yaw-value"]').innerText()).startsWith('24.0'), '九通道面板显示默认姿态角 18.0 / 24.0');
+    check((await page.locator('[data-testid="imu-canvas"]').boundingBox()).width > 200, '3D 姿态场景画布正常渲染');
+    await page.selectOption('[data-testid="imu-map-roll"]', { index: 1 });
+    await page.selectOption('[data-testid="imu-map-yaw"]', { index: 2 });
+    await page.waitForTimeout(200);
+    check((await page.locator('.modal-footer .left').innerText()).includes('变量映射 2 / 9') && (await page.locator('[data-testid="imu-ch-roll"]').getAttribute('class')).includes('mapped'), '将 Roll / Yaw 映射到工程变量（2 / 9）');
+    // 匀速旋转模式：角速度与航向随时间变化
+    await page.click('[data-testid="imu-mode-spin"]');
+    await page.waitForTimeout(700);
+    check((await page.locator('[data-testid="imu-mode-badge"]').innerText()) === '匀速旋转', '切换到匀速旋转模式');
+    const gzVal = parseFloat(await page.locator('[data-testid="imu-gz-value"]').innerText());
+    check(Math.abs(gzVal) > 50, '匀速旋转产生非零 Z 轴角速度', String(gzVal));
+    await page.click('[data-testid="imu-toggle-run"]');
+    await page.waitForTimeout(150);
+    check((await page.locator('[data-testid="imu-mode-badge"]').innerText()).includes('已暂停') && (await page.locator('[data-testid="imu-toggle-run"]').innerText()).includes('继续'), '暂停姿态模拟时钟');
+    await page.click('[data-testid="imu-toggle-run"]');
+    await page.waitForTimeout(150);
+    check((await page.locator('[data-testid="imu-mode-badge"]').innerText()) === '匀速旋转', '继续姿态模拟时钟');
+    // 手动编辑姿态角
+    await page.fill('[data-testid="imu-roll-input"]', '45');
+    await page.waitForTimeout(200);
+    check((await page.locator('[data-testid="imu-mode-badge"]').innerText()) === '手动姿态' && (await page.locator('[data-testid="imu-roll-value"]').innerText()).startsWith('45.0'), '手动修改 Roll = 45° 自动切回手动姿态');
+    await page.fill('[data-testid="imu-yaw-input"]', '10');
+    await page.waitForTimeout(150);
+    // 在 3D 画布上水平拖拽：dx = 40px -> yaw + 20°
+    const imuBox = await page.locator('[data-testid="imu-canvas"]').boundingBox();
+    await page.mouse.move(imuBox.x + imuBox.width / 2, imuBox.y + imuBox.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(imuBox.x + imuBox.width / 2 + 40, imuBox.y + imuBox.height / 2, { steps: 6 });
+    await page.mouse.up();
+    await page.waitForTimeout(200);
+    const draggedYaw = parseFloat(await page.locator('[data-testid="imu-yaw-value"]').innerText());
+    check(Math.abs(draggedYaw - 30) < 2, '在 3D 场景上拖拽改变航向角（+20°）', String(draggedYaw));
+    await page.click('[data-testid="imu-reset"]');
+    await page.waitForTimeout(200);
+    check((await page.locator('[data-testid="imu-roll-value"]').innerText()).startsWith('18.0') && (await page.locator('.modal-footer .left').innerText()).includes('变量映射 2 / 9'), '重置姿态保留变量映射');
+    // 切到匀速旋转后进入运行预览，验证姿态写入变量与「姿态」调试标签
+    await page.click('[data-testid="imu-mode-spin"]');
+    await page.waitForTimeout(250);
+    await page.click('[data-testid="imu-goto-preview"]');
+    await page.waitForSelector('[data-testid="modal-imu"]', { state: 'detached' });
+    await page.waitForSelector('[data-testid="preview-overlay"]');
+    await page.waitForTimeout(900);
+    await page.click('[data-testid="debug-tab-imu"]');
+    await page.waitForSelector('[data-testid="sim-imu"]');
+    check((await page.locator('[data-testid="sim-imu-canvas"]').boundingBox()).width > 100, '预览「姿态」标签渲染 3D 姿态画布');
+    const simImuText = await page.locator('[data-testid="sim-imu"]').innerText();
+    check(simImuText.includes('匀速旋转') && simImuText.includes('映射 2 / 9') && simImuText.includes('→ var_1'), '预览姿态面板显示模式、映射通道与目标变量', simImuText.replace(/\n/g, ' ').slice(0, 160));
+    const yawA = await page.locator('[data-testid="sim-imu-yaw"]').innerText();
+    await page.waitForTimeout(700);
+    const yawB = await page.locator('[data-testid="sim-imu-yaw"]').innerText();
+    check(yawA !== yawB, '预览运行中陀螺仪姿态随仿真时钟推进并写入变量', `${yawA.replace(/\n/g, ' ')} -> ${yawB.replace(/\n/g, ' ')}`);
+    await page.click('[data-testid="sim-exit"]');
+    await page.waitForSelector('[data-testid="preview-overlay"]', { state: 'detached' });
+    await page.screenshot({ path: path.join(SHOT_DIR, 'e2e-11-v12-integrated.png') });
+
     check(consoleErrors.length === 0, '浏览器控制台无错误', consoleErrors.join(' | ').slice(0, 300));
     check(pageErrors.length === 0, '页面无未捕获异常', pageErrors.join(' | ').slice(0, 300));
 

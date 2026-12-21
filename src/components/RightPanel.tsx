@@ -1,16 +1,17 @@
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
-  ChevronDown, ChevronRight, Plus, Trash2, Copy, ClipboardPaste, AlignLeft, AlignCenter, AlignRight, Move, SlidersHorizontal, Info, MousePointerClick,
+  ChevronDown, ChevronRight, Plus, Trash2, Copy, ClipboardPaste, AlignLeft, AlignCenter, AlignRight, Move, SlidersHorizontal, Info, MousePointerClick, Puzzle,
 } from 'lucide-react';
 import { useEditor, type AlignKind } from '../store/editorStore';
-import type { Action, ColorProp, EventTrigger, LayoutConfig, Widget } from '../types';
+import type { Action, ColorProp, EventTrigger, LayoutConfig, ShapeKind, Widget } from '../types';
 import { ACTION_LABELS, defaultLayout, EVENT_LABELS } from '../core/defaults';
 import { bindingSupported } from '../core/codegen/variables';
 import { WidgetTypeIcon } from './WidgetIcon';
 import { fontCssFamily } from '../core/assets';
 import { screenDims } from '../core/defaults';
 import { getActiveTheme, isTokenRef, resolveColorWithTokens, TOKEN_DEFS } from '../core/theme';
+import { DEFAULT_POLYGON_POINTS, SHAPE_KINDS, SHAPE_KIND_LABELS, clamp01, hasEditableVertices, isRotatableShape, shapeCornerRadius, shapeKindOf, shapeRotationOf } from '../core/shapes';
 
 function Section({ title, children, defaultOpen = true, right }: { title: string; children: ReactNode; defaultOpen?: boolean; right?: ReactNode }) {
   const [open, setOpen] = useState(defaultOpen);
@@ -337,11 +338,63 @@ function FontSelect({ widget, upd, fontAssets }: { widget: Widget; upd: (patch: 
   );
 }
 
+function pointsToText(points: [number, number][]): string {
+  return points.map(([x, y]) => `${x.toFixed(3)}, ${y.toFixed(3)}`).join('\n');
+}
+
+function parseShapePointsText(text: string, minCount: number): [number, number][] | null {
+  const out: [number, number][] = [];
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const parts = line.split(/[\s,，;]+/).filter(Boolean);
+    if (parts.length < 2) return null;
+    const x = Number(parts[0]);
+    const y = Number(parts[1]);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    out.push([clamp01(x), clamp01(y)]);
+  }
+  if (out.length < minCount) return null;
+  return out.slice(0, 96);
+}
+
+function ShapePointsEditor({ widget, kind, onChange }: { widget: Widget; kind: ShapeKind; onChange: (pts: [number, number][] | undefined) => void }) {
+  const stored = widget.shapePoints ?? (kind === 'polygon' ? DEFAULT_POLYGON_POINTS : []);
+  const [text, setText] = useState(() => pointsToText(stored as [number, number][]));
+  useEffect(() => {
+    setText(pointsToText((widget.shapePoints ?? (kind === 'polygon' ? DEFAULT_POLYGON_POINTS : [])) as [number, number][]));
+  }, [widget.id, widget.shapePoints, kind]);
+  const minCount = kind === 'polygon' ? 3 : 2;
+  const commit = () => {
+    const pts = parseShapePointsText(text, minCount);
+    if (!pts) {
+      setText(pointsToText((widget.shapePoints ?? (kind === 'polygon' ? DEFAULT_POLYGON_POINTS : [])) as [number, number][]));
+      return;
+    }
+    onChange(pts);
+  };
+  return (
+    <textarea
+      className="textarea mono"
+      rows={4}
+      spellCheck={false}
+      value={text}
+      data-testid="shape-points-editor"
+      placeholder={'0.500, 0.050\n0.950, 0.350\n0.500, 0.950'}
+      title="每行一个归一化顶点 x, y（0 ~ 1），失焦保存"
+      onChange={(e) => setText(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { commit(); (e.target as HTMLTextAreaElement).blur(); } }}
+    />
+  );
+}
+
 function SingleInspector({ widget }: { widget: Widget }) {
   const project = useEditor((s) => s.project);
   const activePageId = useEditor((s) => s.activePageId);
   const updateWidget = useEditor((s) => s.updateWidget);
   const renameWidget = useEditor((s) => s.renameWidget);
+  const openModal = useEditor((s) => s.openModal);
   const duplicateSelected = useEditor((s) => s.duplicateSelected);
   const deleteSelected = useEditor((s) => s.deleteSelected);
   const setWidgetParent = useEditor((s) => s.setWidgetParent);
@@ -469,6 +522,90 @@ function SingleInspector({ widget }: { widget: Widget }) {
         </Section>
       )}
 
+
+      {widget.type === 'shape' && (() => {
+        const kind = shapeKindOf(widget);
+        const editable = hasEditableVertices(widget);
+        const rotatable = isRotatableShape(kind);
+        const rot = shapeRotationOf(widget);
+        const maxRadius = Math.max(0, Math.floor(Math.min(widget.w, widget.h) / 2));
+        return (
+          <Section title="图形属性">
+            <Row label="图形种类">
+              <select
+                className="select"
+                data-testid="shape-kind"
+                value={kind}
+                onChange={(e) => {
+                  const next = e.target.value as ShapeKind;
+                  const patch: Partial<Widget> = { shapeKind: next };
+                  if (next === 'polygon' && (!widget.shapePoints || widget.shapePoints.length < 3)) {
+                    patch.shapePoints = DEFAULT_POLYGON_POINTS.map((p) => [p[0], p[1]] as [number, number]);
+                  }
+                  if (next === 'line' && kind !== 'line') {
+                    patch.shapePoints = undefined;
+                    patch.bgOpacity = 0;
+                    patch.borderWidth = Math.max(3, widget.borderWidth);
+                  }
+                  if (!isRotatableShape(next)) patch.shapeRotation = 0;
+                  upd(patch);
+                }}
+              >
+                {SHAPE_KINDS.map((k) => <option key={k} value={k}>{SHAPE_KIND_LABELS[k]}</option>)}
+              </select>
+            </Row>
+            {rotatable ? (
+              <Row label="旋转角度">
+                <div className="field-inline" style={{ flex: 1 }}>
+                  <input
+                    type="range" min={0} max={359} value={rot} style={{ flex: 1 }}
+                    data-testid="shape-rotation-range"
+                    onChange={(e) => upd({ shapeRotation: Number(e.target.value) })}
+                  />
+                  <NumField value={rot} min={0} max={359} onChange={(n) => upd({ shapeRotation: ((n % 360) + 360) % 360 })} suffix="°" width={74} />
+                </div>
+              </Row>
+            ) : (
+              <div className="hint">矩形 / 圆角矩形为轴向对齐对象（LVGL 8.3 无法旋转 lv_obj 样式），不支持旋转；需要倾斜效果请选择「自定义多边形」。</div>
+            )}
+            {kind === 'roundRect' && (
+              <Row label="圆角半径">
+                <NumField value={widget.radius > 0 ? widget.radius : 12} min={0} max={maxRadius} onChange={(n) => upd({ radius: n })} suffix="px" />
+              </Row>
+            )}
+            {editable && (
+              <>
+                <div className="field-inline" style={{ gap: 6 }}>
+                  <button className="btn sm" data-testid="shape-open-extensions" onClick={() => openModal('extensions')}><Puzzle size={12} /> 扩展图形库</button>
+                  <button
+                    className="btn sm"
+                    data-testid="shape-reset-points"
+                    onClick={() => {
+                      if (kind === 'polygon') upd({ shapePoints: DEFAULT_POLYGON_POINTS.map((p) => [p[0], p[1]] as [number, number]) });
+                      else upd({ shapePoints: undefined });
+                    }}
+                  >
+                    重置顶点
+                  </button>
+                  <span className="hint" style={{ marginLeft: 'auto' }}>{(widget.shapePoints ?? (kind === 'polygon' ? DEFAULT_POLYGON_POINTS : [])).length} 个顶点</span>
+                </div>
+                <ShapePointsEditor
+                  widget={widget}
+                  kind={kind}
+                  onChange={(pts) => upd({ shapePoints: pts })}
+                />
+                <div className="hint">
+                  每行一个归一化顶点 <code>x, y</code>（0 ~ 1），失焦或 Ctrl+Enter 保存；也可在画布上选中图形后直接拖拽顶点手柄。{kind === 'polygon' ? '至少 3 个点构成闭合多边形，最多 96 个点。' : '折线为开放路径，至少 2 个点。'}
+                </div>
+              </>
+            )}
+            <div className="hint">
+              图形由归一化顶点驱动：设计画布（Konva）、运行预览（SVG）与导出的 LVGL 8.3 C 代码（<code>LV_EVENT_DRAW_MAIN</code> 回调 + <code>lv_draw_polygon</code> / <code>lv_draw_line</code>）共用同一套几何。填充色、边框色与透明度沿用上方「外观属性」。
+            </div>
+          </Section>
+        );
+      })()}
+
       <Section title="布局归属">
         <Row label="父容器">
           <select className="select" data-testid="widget-parent" value={widget.parentId ?? ''} onChange={(e) => setWidgetParent(widget.id, e.target.value || null)}>
@@ -481,6 +618,7 @@ function SingleInspector({ widget }: { widget: Widget }) {
           : <div className="hint">{layoutPanels.length ? '选择启用了自动布局的面板后，控件将由该容器的 Flex / Grid 规则定位。' : '当前页面还没有启用自动布局的面板。先选中一个面板并在「自动布局」中选择 Flex 或 Grid。'}</div>}
       </Section>
 
+      {widget.type !== 'shape' && (
       <Section title={isValue ? '数值与文本' : '文本属性'}>
         {showsText && (
           <>
@@ -532,6 +670,7 @@ function SingleInspector({ widget }: { widget: Widget }) {
         )}
         {!showsText && !isValue && <div className="hint">当前控件类型没有文本属性。</div>}
       </Section>
+      )}
 
       {widget.type === 'image' && (
         <Section title="图片设置">
@@ -736,7 +875,7 @@ function SingleInspector({ widget }: { widget: Widget }) {
       <Section title="LVGL 导出属性" defaultOpen={false}>
         <div className="hint" style={{ lineHeight: 1.8 }}>
           导出目标：<b>LVGL 8.3</b> / C 语言 / RGB565。<br />
-          控件对象：<code>lv_{({ value: 'label', label: 'label', led: 'obj', panel: 'obj', qrcode: 'qrcode', table: 'table', calendar: 'calendar', roller: 'roller', list: 'list' } as Record<string, string>)[widget.type] ?? widget.type}_create()</code><br />
+          控件对象：<code>lv_{({ value: 'label', label: 'label', led: 'obj', panel: 'obj', qrcode: 'qrcode', table: 'table', calendar: 'calendar', roller: 'roller', list: 'list', shape: 'obj' } as Record<string, string>)[widget.type] ?? widget.type}_create()</code><br />
           字体：{widget.fontFamily === 'default' ? 'LV_FONT_DEFAULT（内置 Montserrat，不含中文）' : `&ui_font_${widget.fontFamily.replace(/[^A-Za-z0-9_]/g, '_')}_${Math.round(widget.fontSize)}（按实际字符裁剪）`}<br />
           绑定：{widget.binding ? (project.variables.find((v) => v.id === widget.binding?.variableId)?.name ? `ui_var_${project.variables.find((v) => v.id === widget.binding?.variableId)?.name}` : '—') : '无'}<br />
           事件：{widget.events.reduce((n, e) => n + e.actions.length, 0)} 个动作

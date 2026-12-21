@@ -1,8 +1,8 @@
 import { create } from 'zustand';
 import { produce } from 'immer';
 import type {
-  Action, Asset, CommConnection, CommProtocol, EventTrigger, Flow, FlowEdge, FlowNode, FlowNodeConfig, FlowNodeType,
-  LayoutConfig, Page, Project, ScreenConfig, ThemeDef, UiVariable, UserCode, Widget, WidgetEvent, WidgetType,
+  Action, Asset, CommConnection, CommProtocol, CustomShape, EventTrigger, Flow, FlowEdge, FlowNode, FlowNodeConfig, FlowNodeType,
+  ImuSimConfig, LayoutConfig, Page, Project, ScreenConfig, ThemeDef, UiVariable, UserCode, Widget, WidgetEvent, WidgetType,
 } from '../types';
 import {
   cloneWidget,
@@ -19,10 +19,11 @@ import { snapValue } from '../core/geometry';
 import { effectiveRects } from '../core/layout';
 import { createFlow, createFlowNode } from '../core/flows';
 import { makeTheme } from '../core/theme';
+import { clamp01 } from '../core/shapes';
 
 export type LeftTab = 'controls' | 'pages' | 'layers' | 'assets' | 'variables';
 export type AlignKind = 'left' | 'hcenter' | 'right' | 'top' | 'vcenter' | 'bottom';
-export type ModalKind = 'newproject' | 'export' | 'versions' | 'usercode' | 'shortcuts' | 'about' | 'screen' | 'flows' | 'themes' | 'comm' | 'ai' | 'templates' | null;
+export type ModalKind = 'newproject' | 'export' | 'versions' | 'usercode' | 'shortcuts' | 'about' | 'screen' | 'flows' | 'themes' | 'comm' | 'ai' | 'templates' | 'extensions' | 'serial' | 'imu' | null;
 
 export interface ToastItem {
   id: number;
@@ -173,6 +174,14 @@ interface EditorState {
   removeFlowNode: (flowId: string, nodeId: string) => void;
   addFlowEdge: (flowId: string, from: string, port: FlowEdge['port'], to: string) => void;
   removeFlowEdge: (flowId: string, edgeId: string) => void;
+
+  // ----- 扩展：自定义图形库 / 3D 姿态模拟配置 -----
+  addCustomShape: (name: string, points: [number, number][], closed?: boolean) => string;
+  updateCustomShape: (id: string, patch: Partial<Pick<CustomShape, 'name' | 'points' | 'closed'>>) => void;
+  removeCustomShape: (id: string) => void;
+  /** 从顶点创建矢量图形控件并选中（开放折线使用 line 图形） */
+  addShapeWidget: (points: [number, number][], name?: string, closed?: boolean) => string | null;
+  updateImuSim: (patch: Partial<ImuSimConfig>) => void;
 }
 
 function loadInitialProject(): Project {
@@ -958,6 +967,56 @@ export const useEditor = create<EditorState>()((set, get) => {
     removeFlowEdge: (flowId, edgeId) => commit((d) => {
       const f = (d.flows ?? []).find((x) => x.id === flowId);
       if (f) f.edges = f.edges.filter((e) => e.id !== edgeId);
+    }),
+
+    // ----- 扩展：自定义图形库 / 3D 姿态模拟配置 -----
+    addCustomShape: (name, points, closed = true) => {
+      const s = get();
+      const shape: CustomShape = {
+        id: newId('cshape'),
+        name: name.trim() || `自定义图形 ${(s.project.customShapes?.length ?? 0) + 1}`,
+        points: points.map(([x, y]) => [clamp01(x), clamp01(y)] as [number, number]),
+        closed,
+      };
+      commit((d) => {
+        if (!d.customShapes) d.customShapes = [];
+        d.customShapes.push(shape);
+      });
+      return shape.id;
+    },
+    updateCustomShape: (id, patch) => commit((d) => {
+      const s = (d.customShapes ?? []).find((x) => x.id === id);
+      if (!s) return;
+      if (patch.name !== undefined) s.name = patch.name;
+      if (patch.closed !== undefined) s.closed = patch.closed;
+      if (patch.points) s.points = patch.points.map(([x, y]) => [clamp01(x), clamp01(y)] as [number, number]);
+    }),
+    removeCustomShape: (id) => commit((d) => {
+      d.customShapes = (d.customShapes ?? []).filter((x) => x.id !== id);
+    }),
+    addShapeWidget: (points, name, closed = true) => {
+      const s = get();
+      const page = s.project.pages.find((p) => p.id === s.activePageId);
+      if (!page || points.length < 2) return null;
+      const { width, height } = screenDims(s.project.screen);
+      const w = createWidget('shape', 0, 0, page.widgets, s.project.assets.find((a) => a.kind === 'font')?.id ?? 'default');
+      w.w = 140;
+      w.h = 120;
+      w.shapeKind = closed ? 'polygon' : 'line';
+      w.shapePoints = points.map(([x, y]) => [clamp01(x), clamp01(y)] as [number, number]);
+      if (name) w.name = name;
+      if (!closed) {
+        w.bgOpacity = 0;
+        w.borderWidth = 4;
+      }
+      w.x = Math.max(0, Math.min(width - w.w, Math.round((width - w.w) / 2) + (page.widgets.length % 5) * 10));
+      w.y = Math.max(0, Math.min(height - w.h, Math.round((height - w.h) / 2) + (page.widgets.length % 5) * 10));
+      commit((d) => { currentPage(d).widgets.push(w); });
+      set({ selectedIds: [w.id] });
+      return w.id;
+    },
+    updateImuSim: (patch) => commit((d) => {
+      d.imuSim = { ...(d.imuSim ?? { mode: 'manual', amplitude: 35, periodMs: 3000 }), ...patch };
     }),
   };
 });

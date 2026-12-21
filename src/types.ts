@@ -18,7 +18,37 @@ export type WidgetType =
   | 'calendar'
   | 'qrcode'
   | 'roller'
-  | 'list';
+  | 'list'
+  | 'shape';
+
+/** 矢量图形种类（shape 控件）：rect/roundRect 用 LVGL 对象样式绘制，其余用真实多边形/线条绘制事件生成 */
+export type ShapeKind = 'rect' | 'roundRect' | 'ellipse' | 'triangle' | 'diamond' | 'star' | 'hexagon' | 'arrow' | 'line' | 'polygon';
+
+/** 用户自定义图形库条目（扩展）：归一化顶点 0..1，相对控件包围盒 */
+export interface CustomShape {
+  id: string;
+  name: string;
+  points: [number, number][];
+  closed: boolean;
+}
+
+/** 3D 姿态 / 陀螺仪模拟配置（仅仿真与调试用，不生成嵌入式驱动代码） */
+export interface ImuSimConfig {
+  mode: 'manual' | 'wobble' | 'spin';
+  /** 摆动幅度（度） */
+  amplitude: number;
+  periodMs: number;
+  /** 通道 -> 工程变量 id */
+  rollVarId?: string;
+  pitchVarId?: string;
+  yawVarId?: string;
+  axVarId?: string;
+  ayVarId?: string;
+  azVarId?: string;
+  gxVarId?: string;
+  gyVarId?: string;
+  gzVarId?: string;
+}
 
 export type VariableType = 'int' | 'float' | 'bool' | 'string';
 export type SimMode = 'manual' | 'sine' | 'ramp' | 'random' | 'csv' | 'expr';
@@ -245,6 +275,12 @@ export interface Widget {
   tableData?: string[][];
   /** 日历：选中日期 YYYY-MM-DD */
   selectedDate?: string;
+  /** 矢量图形：种类（默认 star） */
+  shapeKind?: ShapeKind;
+  /** polygon 图形的归一化顶点（0..1） */
+  shapePoints?: [number, number][];
+  /** 图形旋转角度（0..359，对 rect/roundRect 不生效） */
+  shapeRotation?: number;
 }
 
 export interface Page {
@@ -288,6 +324,10 @@ export interface Project {
   flows: Flow[];
   /** 通信连接配置（Modbus RTU/TCP / UART / CAN 抽象） */
   comm: CommConfig;
+  /** 自定义图形库（扩展面板维护；插入控件时顶点会复制到控件 shapePoints） */
+  customShapes?: CustomShape[];
+  /** 3D 姿态 / 陀螺仪模拟配置（仿真器调试用） */
+  imuSim?: ImuSimConfig;
 }
 
 export interface Guide {

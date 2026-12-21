@@ -87,6 +87,7 @@ export const TEXT_WIDGET_TYPES: WidgetType[] = ['label', 'button', 'value', 'dro
 export function widgetUsesFont(w: Widget): boolean {
   if (w.type === 'arc') return !!w.showValue;
   if (w.type === 'qrcode') return false;
+  if (w.type === 'shape') return false;
   return TEXT_WIDGET_TYPES.includes(w.type);
 }
 
