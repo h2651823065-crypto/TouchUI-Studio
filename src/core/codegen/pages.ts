@@ -1,10 +1,11 @@
-import type { Widget } from '../../types';
+import type { MenuEntry, Widget } from '../../types';
 import { formatWithUnit } from '../runtime';
 import type { GenContext, WidgetGen } from './context';
 import { widgetFontSize } from './context';
 import { bindingAttachSupported, bindingSupported } from './variables';
 import { cInt, cString, hexToLvColor, percentToOpa } from './util';
 import { isConvexPolygon, shapeGeometry, shapeKindOf, triangulatePolygon, type NormPoint } from '../shapes';
+import { hasMenuChildren } from '../menu';
 
 const KEY_ROWS = [
   ['7', '8', '9'],
@@ -829,6 +830,53 @@ function genWidget(cg: WidgetGen, ctx: GenContext): { staticLines: string[]; lin
         if (!w.visible) L.push(`    lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);`);
         for (const s of bindLines(cg, ctx, 'o')) L.push('    ' + s);
       }
+      L.push(`}`);
+      break;
+    }
+    case 'menu': {
+      // 多级菜单：每个层级对应一个 lv_menu_page（title 显示在主区域顶部标题栏）：
+      // 有子项的条目 → lv_menu_set_load_page_event 点击加载子页面；叶子条目 → ui_events_bind 执行动作。
+      const emitPage = (entries: MenuEntry[], title: string, varName: string): void => {
+        L.push(`    lv_obj_t * ${varName} = lv_menu_page_create(o, ${title ? cString(title) : 'NULL'});`);
+        entries.forEach((entry, idx) => {
+          L.push(`    {`);
+          L.push(`        lv_obj_t * cont = lv_menu_cont_create(${varName});`);
+          L.push(`        lv_obj_set_width(cont, LV_PCT(100));`);
+          L.push(`        lv_obj_clear_flag(cont, LV_OBJ_FLAG_SCROLLABLE);`);
+          L.push(`        lv_obj_t * lbl = lv_label_create(cont);`);
+          L.push(`        lv_label_set_text(lbl, ${cString(entry.label || '')});`);
+          L.push(`        lv_obj_set_flex_grow(lbl, 1);`);
+          if (hasMenuChildren(entry)) {
+            // 右侧箭头使用 ASCII '>'（随控件字体渲染；内置 Montserrat 与导出自定义字体均包含 ASCII）
+            L.push(`        lv_obj_t * arrow = lv_label_create(cont);`);
+            L.push(`        lv_label_set_text(arrow, ">");`);
+            const childVar = `${varName}_${idx}`;
+            emitPage(entry.children ?? [], entry.label, childVar);
+            L.push(`        lv_menu_set_load_page_event(o, cont, ${childVar});`);
+          } else {
+            L.push(`        lv_obj_add_flag(cont, LV_OBJ_FLAG_CLICKABLE);`);
+            const evId = ctx.menuEventIds.get(`${w.id}:${entry.id}`);
+            if (evId !== undefined) L.push(`        ui_events_bind(cont, LV_EVENT_CLICKED, ${evId});`);
+          }
+          L.push(`    }`);
+        });
+      };
+      const rootVar = `ui_menu_pg_${cg.uid}`;
+      L.push(`${o} = lv_menu_create(${parent});`);
+      L.push(`{`);
+      L.push(`    lv_obj_t * o = ${o};`);
+      L.push(`    ${pos}`);
+      L.push(`    ${size}`);
+      L.push(`    lv_obj_set_style_pad_all(o, 0, 0);`);
+      for (const s of boxStyleLines(w)) L.push('    ' + s);
+      L.push(`    lv_obj_set_style_text_color(o, lv_color_hex(${hexToLvColor(w.textColor)}), 0);`);
+      for (const s of fontStyleLines(cg, ctx, 'o')) L.push('    ' + s);
+      L.push(`    lv_menu_set_mode_header(o, LV_MENU_HEADER_TOP_FIXED);`);
+      L.push(`    lv_menu_set_mode_root_back_btn(o, ${w.menuRootBack ? 'LV_MENU_ROOT_BACK_BTN_ENABLED' : 'LV_MENU_ROOT_BACK_BTN_DISABLED'});`);
+      emitPage(w.menuEntries ?? [], w.menuTitle ?? '', rootVar);
+      L.push(`    lv_menu_set_page(o, ${rootVar});`);
+      for (const s of commonOpacityLines(w)) L.push('    ' + s);
+      for (const s of bindLines(cg, ctx, 'o')) L.push('    ' + s);
       L.push(`}`);
       break;
     }

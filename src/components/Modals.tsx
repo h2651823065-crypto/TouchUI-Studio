@@ -827,7 +827,7 @@ function AboutModal({ onClose }: { onClose: () => void }) {
     <ModalShell
       kind="about"
       title="关于 TouchUI Studio"
-      sub="嵌入式触摸屏可视化 UI 设计与 LVGL 8.3 代码生成平台 · v1.2.0"
+      sub="嵌入式触摸屏可视化 UI 设计与 LVGL 8.3 代码生成平台 · v1.3.0"
       icon={<Info size={17} />}
       onClose={onClose}
       footer={<><div className="left">目标硬件示例：STM32 + 4.3 寸 TFTLCD（800×480 / 480×272，RGB565）</div><button className="btn primary" onClick={onClose}>关闭</button></>}
@@ -835,7 +835,7 @@ function AboutModal({ onClose }: { onClose: () => void }) {
       <div className="form-stack" style={{ fontSize: 12.5, lineHeight: 1.8, color: 'var(--text-2)' }}>
         <div>
           <b style={{ color: 'var(--text)' }}>TouchUI Studio</b> 是一个运行在浏览器 / Windows 桌面（Electron）中的可视化嵌入式 HMI 设计工具：
-          在画布上拖拽布局 20 类控件（含表格、日历、二维码、滚轮、列表），像搭积木一样配置变量绑定、触摸事件与逻辑流程，
+          在画布上拖拽布局 22 类控件（含多级菜单、矢量图形、表格、日历、二维码、滚轮、列表），像搭积木一样配置变量绑定、触摸事件与逻辑流程，
           使用设计令牌主题与 Flex / Grid 自动布局，在实时仿真器中验证交互、CSV / 表达式数据回放与流程执行，
           最后一键导出可在 LVGL 8.3 上编译运行的 C 语言工程（含 Modbus RTU/TCP 帧编解码模块）。
         </div>

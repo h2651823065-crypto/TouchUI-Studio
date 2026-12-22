@@ -22,6 +22,11 @@ export function hasShapes(ctx: GenContext): boolean {
   return ctx.widgets.some((wg) => wg.widget.type === 'shape');
 }
 
+/** 工程是否包含多级菜单控件（menu） */
+export function hasMenus(ctx: GenContext): boolean {
+  return ctx.widgets.some((wg) => wg.widget.type === 'menu');
+}
+
 /** 设计令牌宏（供用户代码引用当前主题颜色；页面代码中令牌已解析为十六进制） */
 export function generateThemeH(ctx: GenContext): string {
   const theme = getActiveTheme(ctx.project);
@@ -506,6 +511,7 @@ export function generateLvConfExample(ctx: GenContext): string {
 #define LV_USE_QRCODE 1            /* 二维码控件 qrcode（依赖 LVGL 内置 qrcode 库） */
 #define LV_USE_ROLLER 1            /* 滚轮选择控件 roller */
 #define LV_USE_LIST 1              /* 列表控件 list */
+#define LV_USE_MENU 1              /* 多级菜单控件 menu（样式依赖 LV_USE_THEME_DEFAULT 1） */
 
 #define LV_USE_THEME_DEFAULT 1
 #define LV_THEME_DEFAULT_DARK 1
@@ -532,7 +538,7 @@ export function generateReadme(ctx: GenContext, stats: ExportStats, warnings: Ex
 
   return `# ${ctx.project.name} — TouchUI Studio 导出工程
 
-> 生成器：TouchUI Studio 1.2 · 目标 GUI 库：**LVGL 8.3.x** · 目标屏幕：**${ctx.width} × ${ctx.height}，RGB565**
+> 生成器：TouchUI Studio 1.3 · 目标 GUI 库：**LVGL 8.3.x** · 目标屏幕：**${ctx.width} × ${ctx.height}，RGB565**
 > 本工程由设计器根据工程 JSON 自动生成，核心自动生成文件请勿手动编辑（重新导出会覆盖）；用户逻辑请写在 \`ui_user.c\` / \`ui_user.h\` 中。
 
 ## 1. 目录结构
@@ -585,7 +591,7 @@ ${varsList}
 - **设计令牌主题**：当前主题「${ctx.project.themes?.find((t) => t.id === ctx.project.activeThemeId)?.name ?? '默认'}」的令牌已解析为静态色值写入生成的控件样式；\`ui_theme.h\` 提供 \`UI_COLOR_PRIMARY\` 等宏，供 \`ui_user.c\` 复用。导出文件不包含多主题切换运行时代码，切换主题后需重新导出。
 - **容器自动布局**：启用了 Flex 的 Panel 生成 \`lv_obj_set_flex_flow\` / \`lv_obj_set_flex_align\`；启用 Grid 的 Panel 生成 \`lv_obj_set_grid_dsc_array\` 与 \`lv_obj_set_grid_cell\`（按列数均分 \`LV_GRID_FR(1)\`）。子控件尺寸仍取属性面板中的宽高，不使用 \`LV_SIZE_CONTENT\`。
 - **新控件**：table 使用 \`lv_table\`、calendar 使用 \`lv_calendar\` + \`lv_calendar_header_arrow_create\`、qrcode 使用 \`lv_qrcode\`（二维码边长取控件宽高较小值，范围 21~320 px）、roller 使用 \`lv_roller\`、list 使用 \`lv_list\`。需在 \`lv_conf.h\` 中启用对应 \`LV_USE_*\`（见 \`port/lv_conf.example.h\`）。
-${hasFlows(ctx) ? '- **逻辑流程**：\`ui_flows.c\` 中每个节点对应一个 C 函数，连线决定后继调用；执行深度上限 64 防止循环连线；定时器节点使用 \`lv_timer\`，延时节点使用一次性 \`lv_timer\`（\`repeat_count = 1\`）。\n' : ''}${hasReplay(ctx) ? '- **变量回放**：表达式脚本变量由 \`ui_replay.c\` 中 10 ms 定时器推进的 \`ui_replay_t\`（秒）计算；CSV 变量按 \`intervalMs\` 回放采样点。表达式仅支持白名单函数（sin/cos/tan/abs/floor/ceil/round/sqrt/min/max/pow）与变量 \`t\`、\`pi\`，导出时已校验。\n' : ''}${hasComm(ctx) ? '- **通信映射**：\`ui_comm.c\` 输出变量寄存器对照表、Modbus RTU/TCP 请求帧构造、CRC16、响应解析与缩放应用；**不包含串口/网口/CAN 驱动与实际收发**，UART/CAN 协议帧需用户自行实现。\n' : ''}${hasShapes(ctx) ? '- **矢量图形控件（shape，1.2 新增）**：矩形 / 圆角矩形直接使用 LVGL 对象样式（支持圆角、边框、阴影）；椭圆、三角形、菱形、星形、六边形、箭头、直线与自定义多边形使用透明对象 + \`LV_EVENT_DRAW_MAIN\` 绘制回调，通过 \`lv_draw_polygon\` 填充、\`lv_draw_line\` 描边，**不额外占用绘制缓冲**。顶点在设计器内归一化到 0..1 并按旋转角旋转，运行时乘以对象实际宽高，对象尺寸改变时图形自动缩放。\n  - LVGL 8.3 的 \`lv_draw_polygon\` 源码注释明确“Only convex polygons are supported”，且其内部同时激活的线段掩码数量受 \`_LV_MASK_MAX_NUM\`（16）限制（顶点过多会触发掩码越界）。因此导出时：**顶点数 ≤ 8 的凸多边形单次绘制；凹多边形（星形、心形、闪电、标注框、齿轮等）以及顶点数 > 8 的凸多边形（如 32 段椭圆）由耳切法自动剖分为若干三角形后逐个填充**，每个三角形仅 3 条边掩码。半透明填充时三角形公共边可能因抗锯齿叠加出现极细接缝，建议此类图形使用不透明填充；顶点越多，每帧 \`lv_draw_polygon\` 调用次数越多，在低主频 MCU 上请控制复杂图形数量与顶点数。\n  - 矩形 / 圆角矩形不支持旋转（LVGL 8.3 不能旋转带样式的对象），旋转仅对多边形 / 线段 / 箭头生效。\n  - 自定义图形库保存在工程 JSON 的 \`customShapes\` 中，从扩展中心“插入到画布”后生成 \`shape\` 控件（\`shapeKind: "polygon"\` 或 \`"line"\`）。\n' : ''}
+${hasFlows(ctx) ? '- **逻辑流程**：\`ui_flows.c\` 中每个节点对应一个 C 函数，连线决定后继调用；执行深度上限 64 防止循环连线；定时器节点使用 \`lv_timer\`，延时节点使用一次性 \`lv_timer\`（\`repeat_count = 1\`）。\n' : ''}${hasReplay(ctx) ? '- **变量回放**：表达式脚本变量由 \`ui_replay.c\` 中 10 ms 定时器推进的 \`ui_replay_t\`（秒）计算；CSV 变量按 \`intervalMs\` 回放采样点。表达式仅支持白名单函数（sin/cos/tan/abs/floor/ceil/round/sqrt/min/max/pow）与变量 \`t\`、\`pi\`，导出时已校验。\n' : ''}${hasComm(ctx) ? '- **通信映射**：\`ui_comm.c\` 输出变量寄存器对照表、Modbus RTU/TCP 请求帧构造、CRC16、响应解析与缩放应用；**不包含串口/网口/CAN 驱动与实际收发**，UART/CAN 协议帧需用户自行实现。\n' : ''}${hasShapes(ctx) ? '- **矢量图形控件（shape，1.2 新增）**：矩形 / 圆角矩形直接使用 LVGL 对象样式（支持圆角、边框、阴影）；椭圆、三角形、菱形、星形、六边形、箭头、直线与自定义多边形使用透明对象 + \`LV_EVENT_DRAW_MAIN\` 绘制回调，通过 \`lv_draw_polygon\` 填充、\`lv_draw_line\` 描边，**不额外占用绘制缓冲**。顶点在设计器内归一化到 0..1 并按旋转角旋转，运行时乘以对象实际宽高，对象尺寸改变时图形自动缩放。\n  - LVGL 8.3 的 \`lv_draw_polygon\` 源码注释明确“Only convex polygons are supported”，且其内部同时激活的线段掩码数量受 \`_LV_MASK_MAX_NUM\`（16）限制（顶点过多会触发掩码越界）。因此导出时：**顶点数 ≤ 8 的凸多边形单次绘制；凹多边形（星形、心形、闪电、标注框、齿轮等）以及顶点数 > 8 的凸多边形（如 32 段椭圆）由耳切法自动剖分为若干三角形后逐个填充**，每个三角形仅 3 条边掩码。半透明填充时三角形公共边可能因抗锯齿叠加出现极细接缝，建议此类图形使用不透明填充；顶点越多，每帧 \`lv_draw_polygon\` 调用次数越多，在低主频 MCU 上请控制复杂图形数量与顶点数。\n  - 矩形 / 圆角矩形不支持旋转（LVGL 8.3 不能旋转带样式的对象），旋转仅对多边形 / 线段 / 箭头生效。\n  - 自定义图形库保存在工程 JSON 的 \`customShapes\` 中，从扩展中心“插入到画布”后生成 \`shape\` 控件（\`shapeKind: "polygon"\` 或 \`"line"\`）。\n' : ''}${hasMenus(ctx) ? '- **多级菜单控件（menu，1.3 新增）**：使用 LVGL 8.3 的 \`lv_menu\`。根页面与每级子页面分别由 \`lv_menu_page_create(menu, title)\` 创建，页面标题由 \`lv_menu\` 自动显示在主区域顶部标题栏；每个菜单项是一个 \`lv_menu_cont_create(page)\` 容器，内部用 \`lv_label_create\` 显示文本（含子项的条目右侧附加 \`">"\` 箭头）。有子项的条目通过 \`lv_menu_set_load_page_event(menu, cont, child_page)\` 在点击时加载子页面；顶部返回按钮由 \`lv_menu\` 自动管理（历史栈深度 ≥ 2 时显示，启用根页面返回按钮后根层也显示）。无子项的叶子条目若配置了动作（跳转页面 / 返回上一页 / 设置变量 / 调用 C 函数），会绑定到 \`ui_events.c\` 的事件分发执行；「无动作」条目仅保留点击态。**需在 \`lv_conf.h\` 中开启 \`LV_USE_MENU 1\`**，并保持 \`LV_USE_THEME_DEFAULT 1\` 以获得菜单默认样式（否则菜单项/标题无默认外观，需要在 \`ui_user.c\` 中自行添加样式）。菜单标题与条目文字使用控件绑定的字体（\`lv_obj_set_style_text_font(menu, ...)\` 向下继承），默认字体不含中文时请绑定导入的中文字体；自定义字体生成时会额外包含返回按钮图标所需的 \`LV_SYMBOL_LEFT\` 字形。\n  - \`lv_menu\` 不包含侧边栏（\`lv_menu_set_sidebar_page\`）与图标/勾选标记；每个子页面及条目对象都占用 LVGL 堆内存，设计器限制最多 6 级嵌套、64 个条目，低内存 MCU 建议精简菜单层级。\n' : ''}
 ## 7. 用户代码保护（重新导出不覆盖）
 
 自动生成文件：\`ui.c/h\`、\`ui_theme.h\`、\`ui_events.c/h\`、\`ui_variables.c/h\`、\`ui_flows.c/h\`（按需）、\`ui_replay.c/h\`（按需）、\`ui_comm.c/h\`（按需）、\`screens/*\`、\`images/*\`、\`fonts/*\`、\`ui_user_weak.c\`、\`port/*\`。
@@ -620,8 +626,7 @@ ${warnBlock}
 - 字体由浏览器 Canvas 光栅化生成 4bpp LVGL 原生格式，不是官方 lv_font_conv 的压缩格式；对于复杂文字排版/连字（阿拉伯文等）不做支持。
 - 图片按像素转换时采用浏览器 Canvas 缩放；SVG 先栅格化，GIF 仅取首帧。
 - 默认 LVGL 字体不含中文字形；中文界面请在工程中导入 TTF/OTF 并绑定到控件。若所选字体缺少界面文字/事件文本/流程文本中的某些字符，导出时会在「生成时警告」中列出被跳过的字符。
-- 1.1 新增能力（新控件、Flex/Grid 自动布局、流程节点、表达式/CSV 回放、Modbus 编解码、设计令牌）已在本仓库真实 LVGL 8.3.11 主机编译与运行时测试中验证；通信层只验证帧编解码，不验证真实串口/网口/CAN 时序与电气层，需在实机上验证。\n- 1.2 新增的矢量图形控件已在真实 LVGL 8.3.11 主机编译与运行时测试中验证（含凸多边形填充与凹多边形三角剖分渲染结果）；图形为矢量绘制，开启 \`LV_DRAW_COMPLEX 1\` 即可，不需要额外 \`LV_USE_*\` 配置。
-- 本工程导出时统计：页面 ${stats.pageCount}，控件 ${stats.widgetCount}，事件 ${stats.eventCount}，变量 ${stats.variableCount}。
+- 1.1 新增能力（新控件、Flex/Grid 自动布局、流程节点、表达式/CSV 回放、Modbus 编解码、设计令牌）已在本仓库真实 LVGL 8.3.11 主机编译与运行时测试中验证；通信层只验证帧编解码，不验证真实串口/网口/CAN 时序与电气层，需在实机上验证。\n- 1.2 新增的矢量图形控件已在真实 LVGL 8.3.11 主机编译与运行时测试中验证（含凸多边形填充与凹多边形三角剖分渲染结果）；图形为矢量绘制，开启 \`LV_DRAW_COMPLEX 1\` 即可，不需要额外 \`LV_USE_*\` 配置。\n- 1.3 新增的多级菜单控件（\`lv_menu\`）已在真实 LVGL 8.3.11 主机编译与运行时测试中验证（多级页面切换、返回按钮、标题同步、条目动作与根返回按钮行为）；\`lv_menu\` 依赖 \`LV_USE_MENU 1\` 与默认主题样式，未在实机上验证视觉细节与内存占用。\n- 本工程导出时统计：页面 ${stats.pageCount}，控件 ${stats.widgetCount}，事件 ${stats.eventCount}，变量 ${stats.variableCount}。
 `;
 }
 

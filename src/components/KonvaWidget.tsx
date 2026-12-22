@@ -529,6 +529,53 @@ function KonvaWidget({ widget: w, image }: { widget: Widget; image?: HTMLImageEl
         </Group>
       );
     }
+    case 'menu': {
+      const entries = w.menuEntries ?? [];
+      const headerH = Math.max(34, Math.round(w.fontSize * 2.3));
+      const padX = 8;
+      const rowH = Math.max(28, Math.round(w.fontSize * 2.1));
+      const rows = entries.slice(0, Math.max(0, Math.floor((w.h - headerH - 4) / rowH)));
+      return (
+        <Group {...common} clipX={0} clipY={0} clipWidth={w.w} clipHeight={w.h}>
+          <Rect width={w.w} height={w.h} {...boxProps(w)} />
+          <Rect width={w.w} height={headerH} fill={w.borderColor} opacity={0.22} cornerRadius={Math.min(w.radius, 8)} />
+          <Line points={[0, headerH, w.w, headerH]} stroke={w.borderColor} strokeWidth={1} opacity={0.8} />
+          {w.menuRootBack && (
+            <Text text="<" x={padX} y={0} width={18} height={headerH} align="center" verticalAlign="middle" fill={w.textColor}
+              fontSize={w.fontSize + 4} fontFamily={fontFor(w)} opacity={0.85} />
+          )}
+          {!!w.menuTitle && (
+            <Text text={w.menuTitle} x={w.menuRootBack ? padX + 20 : padX} y={0} width={Math.max(1, w.w - padX * 2 - (w.menuRootBack ? 20 : 0))}
+              height={headerH} fill={w.textColor} fontSize={w.fontSize} fontStyle="bold" fontFamily={fontFor(w)} verticalAlign="middle" wrap="none" ellipsis />
+          )}
+          {entries.length === 0 && (
+            <Text text="菜单为空" x={0} y={headerH} width={w.w} height={Math.max(1, w.h - headerH)} align="center" verticalAlign="middle"
+              fill={w.textColor} opacity={0.45} fontSize={Math.max(10, w.fontSize - 2)} fontFamily={fontFor(w)} />
+          )}
+          {rows.map((entry, i) => {
+            const y = headerH + 4 + i * rowH;
+            const hasChildren = (entry.children?.length ?? 0) > 0;
+            return (
+              <Group key={entry.id} y={y}>
+                <Text text={entry.label || '（未命名）'} x={padX} y={0} width={Math.max(1, w.w - padX * 2 - (hasChildren ? 18 : 0))} height={rowH}
+                  fill={w.textColor} fontSize={w.fontSize} fontFamily={fontFor(w)} verticalAlign="middle" wrap="none" ellipsis />
+                {hasChildren && (
+                  <Text text=">" x={w.w - padX - 12} y={0} width={12} height={rowH} align="right" verticalAlign="middle"
+                    fill={w.textColor} opacity={0.7} fontSize={w.fontSize} fontFamily={fontFor(w)} />
+                )}
+                {i < rows.length - 1 && (
+                  <Line points={[padX, rowH, w.w - padX, rowH]} stroke={w.borderColor} strokeWidth={1} opacity={0.45} />
+                )}
+              </Group>
+            );
+          })}
+          {entries.length > rows.length && (
+            <Text text={`+${entries.length - rows.length}`} x={w.w - padX - 24} y={w.h - 16} width={24} height={14} align="right"
+              fill={w.textColor} opacity={0.55} fontSize={10} fontFamily={DEFAULT_FONT} />
+          )}
+        </Group>
+      );
+    }
     default:
       return null;
   }

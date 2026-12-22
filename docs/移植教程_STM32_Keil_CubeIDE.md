@@ -77,6 +77,7 @@ TouchUI/
 | 控件开关 | `LV_USE_LABEL / BTN / IMG / SWITCH / SLIDER / BAR / ARC / CHECKBOX / DROPDOWN / CHART / TEXTAREA / KEYBOARD` 均 `1` | 数字键盘是自定义按钮矩阵 + `lv_textarea` 操作，不依赖 `lv_keyboard`，但保留无妨 |
 | 1.1 新控件开关 | `LV_USE_TABLE 1`、`LV_USE_CALENDAR 1`、`LV_USE_CALENDAR_HEADER_ARROW 1`、`LV_USE_CALENDAR_HEADER_DROPDOWN 1`、`LV_USE_ROLLER 1`、`LV_USE_LIST 1`、`LV_USE_QRCODE 1` | 工程用到 table / calendar / roller / list / qrcode 时必须开启；`LV_USE_QRCODE` 依赖 LVGL 内置的 `qrcodegen`（`src/extra/libs/qrcode`），需把该目录的 `.c` 一并加入编译。未使用的新控件可关闭以省 Flash |
 | 自动布局开关 | `LV_USE_FLEX 1`、`LV_USE_GRID 1` | 工程使用 Flex / Grid 容器时开启（LVGL 8.3 的 `lv_conf_template.h` 默认即为 `1`，请确认没有被你关闭；`lv_conf.example.h` 是部分配置的参考文件，未列出该项） |
+| 1.3 多级菜单开关 | `LV_USE_MENU 1`，建议 `LV_USE_THEME_DEFAULT 1` | 工程使用 `menu` 控件时必须开启 `LV_USE_MENU`（`lv_menu` 内部还用到 Flex，需保持 `LV_USE_FLEX 1`）；默认外观来自默认主题，若关闭 `LV_USE_THEME_DEFAULT` 请在 `ui_user.c` 或生成的屏幕代码中自行给菜单页面/条目/标签设置样式 |
 | `LV_USE_LOG` | `1`（调试期） | 发行可 `0`；`LV_LOG_PRINTF` 需实现 `printf` 输出或 `lv_log_register_print_cb` |
 | `LV_DISP_ROT_MAX_BUF` 等 | 保持默认 | — |
 
@@ -436,6 +437,21 @@ void my_modbus_poll(uint16_t binding_index)
 - **内存**：每个多边形图形的 `pts[]`/`tris[]` 是 `static const` 数组（放在 Flash/RODATA），不占运行时堆；绘制时 LVGL 在栈上分配少量临时掩码结构（默认 `LV_MASK_BUF_MAX` 相关配置见 `lv_conf.h`）。
 - **串口调试 / 3D 姿态与陀螺仪模拟不导出**：这两个 1.2 工具是 PC 端调试/仿真功能，导出 ZIP 中**没有**串口驱动或 IMU 代码。实机上要使用陀螺仪，请在 `ui_user.c` 中读取你的 MPU6050/ICM 等传感器（I2C/SPI 驱动按芯片手册实现），再调用导出工程 `ui_variables.h` 中的变量 setter（如 `ui_var_<name>_set(...)`）更新界面；串口同理，按 8.1 节的 `ui_comm` 接入真实 UART/RS485/网口驱动。
 
+### 8.3 1.3 多级菜单（`menu`）的移植要点
+
+1.3 的多级菜单控件生成在 `TouchUI/screens/screen_<页面>.c` 中，调用 LVGL 8.3 的 `lv_menu`（`lv_menu_create / lv_menu_page_create / lv_menu_cont_create / lv_menu_set_load_page_event / lv_menu_set_page / lv_menu_set_mode_header / lv_menu_set_mode_root_back_btn`），不新增导出文件；菜单叶子条目的动作通过 `ui_events_bind(cont, LV_EVENT_CLICKED, id)` 复用 `ui_events.c` 中的 `ui_events_execute()`。
+
+- **`lv_conf.h` 要求**：
+  - `LV_USE_MENU 1`（**必须**；否则编译报 `lv_menu_*` 隐式声明/链接未定义）。开启 `LV_USE_MENU` 后请确认 `LV_USE_FLEX 1`（`lv_menu` 内部布局依赖 flex）。
+  - 建议 `LV_USE_THEME_DEFAULT 1`（默认主题为菜单页面、头部、返回按钮、条目提供样式与高亮色）。若关闭默认主题，菜单对象仍会创建，但外观由全局默认样式决定，请在 `ui_user.c` 中补充样式设置。
+  - 字体：菜单标题/条目使用导出时收集的字符集，返回按钮为 `LV_SYMBOL_LEFT`（U+F053），子菜单箭头为 `>`；导出器已把这些字形加入字体子集。若你替换为自制/外部字体，请确认包含 `LV_SYMBOL_LEFT` 与全部菜单文字，否则显示为空白/方块。
+- **LVGL 8.3 行为要点**：
+  - 生成代码先调用 `lv_menu_set_mode_root_back_btn()` 再调用 `lv_menu_set_page()`（顺序颠倒会被 `lv_menu_refr` 清空模式/历史，请勿调整）。
+  - 根页面返回按钮由 `lv_menu_back_btn_is_root()` 判定：位于根层时点击返回按钮不会弹出页面（LVGL 设计如此）；非根层点击返回上一菜单层级。
+  - 子菜单页面通过 `lv_menu_set_load_page_event()` 挂到父条目的点击事件上；该函数会在运行时为每个子菜单项分配 LVGL 堆数据，菜单层级/条目越多堆占用越高。1.3 验证夹具（2 页 3 个菜单、共 12 个条目，主菜单 3 级 8 项）在 LVGL 8.3.11 宿主运行峰值 `max_used = 10,524 B`（`LV_MEM_SIZE=384 KB` 的验证配置），实机请按菜单规模预留堆并用 `lv_mem_monitor()` 确认。
+  - 菜单条目的动作：`goto_page` 调用 `ui_nav_to_page()` 进行整屏切页（带淡入动画并压入 `ui_nav` 历史）；`go_back` 调用 `ui_nav_back()`；`set_var` 调用对应变量 setter；`call_c` 调用 `void Func(void)`（未实现由 `ui_user_weak.c` 弱桩兜底）；菜单内部层级导航（进入子菜单/返回上一级）由 `lv_menu` 自行维护，不与 `ui_nav` 页面历史混用。
+  - `lv_menu_cont_create` 条目默认高度/内边距由默认主题决定；导出的背景/边框/圆角/尺寸、文字色与字体样式都设置在 `lv_menu_create` 的根对象上（`lv_obj_set_style_pad_all(o, 0, 0)` + 样式/字体/文字色，条目标签继承根对象字体与文字色），并调用 `lv_menu_set_mode_header(o, LV_MENU_HEADER_TOP_FIXED)`。
+
 ---
 
 ## 9. Keil MDK（µVision）步骤
@@ -548,6 +564,7 @@ text=536613  data=232  bss=131376  → Flash(text+data)=536,845 B，RAM(data+bss
 - [ ] （1.1）若使用了逻辑流程：触发/定时流程按预期执行，验证 `lv_timer` 周期在实机负载下的实际误差，确认不存在无限循环连线（生成代码有 64 层执行深度保护）。
 - [ ] （1.1）若使用了表达式/CSV 回放：`ui_replay_t` 增长与采样节奏正确，长时间回放不累积内存。
 - [ ] （1.1）若使用了通信配置：在 `ui_user.c` 中接入你的串口/网口收发后，用 `ui_comm_build_request()` / `ui_comm_parse_response()` / `ui_comm_apply_value()` 验证真实从站响应；UART/CAN 仅有配置占位，需自行实现协议。
+- [ ] （1.3）若使用了多级菜单：确认 `LV_USE_MENU 1`；逐级点击进入子菜单、点击返回按钮回到上一级；根层点击返回不切页（预期）；叶子条目 `goto_page / go_back / set_var / call_c` 动作生效且页面历史行为符合预期；菜单标题与条目中文、返回图标（`LV_SYMBOL_LEFT`）、子菜单 `>` 均正常显示；菜单较多/层级较深时用 `lv_mem_monitor()` 确认堆峰值余量。
 - [ ] 验证触摸抬起/长时间按下/快速点击不会误触发或卡在按下状态。
 - [ ] 串口日志无 LVGL 断言/告警（调试期建议 `LV_USE_LOG 1` 且注册日志输出）。
 
@@ -570,12 +587,15 @@ text=536613  data=232  bss=131376  → Flash(text+data)=536,845 B，RAM(data+bss
 | 运行一段时间 HardFault / 死机 | 栈太小、`LV_MEM_SIZE` 不足导致断言、DMA 与 CPU 访问同一缓冲、在中断中调用 LVGL API、FreeRTOS 任务栈不足；打开 `LV_USE_ASSERT_*` 与日志定位；加大 `Stack_Size`/GUI 任务栈与 `LV_MEM_SIZE` |
 | Flash 超出 MCU 容量 | 减少字符集（少导入不必要字体/字号）、减少图片或缩小图片尺寸、关闭不用的 LVGL 模块与主题（`LV_USE_THEME_DEFAULT 0` 时注意生成代码的样式设置仍可用）、开启函数/数据分段与链接移除、`-Os`；以 map 文件为准 |
 | 界面切换有卡顿/撕裂 | 使用 DMA 或双缓冲、增大刷新周期、避免在一次 `flush` 中做阻塞延时；用示波器/GPIO 翻转测量 `flush` 与 `lv_timer_handler` 耗时 |
+| 编译/链接报 `lv_menu_create` / `lv_menu_page_create` 隐式声明或未定义 | `lv_conf.h` 未开启 `LV_USE_MENU 1`；开启后重新全量编译 LVGL（`lv_menu.c` 才会被编入） |
+| 菜单能点但完全没样式/文字全黑或全白，或返回按钮/箭头显示空白 | 默认主题被关闭（`LV_USE_THEME_DEFAULT 0`）请自行设置样式；字体缺少 `LV_SYMBOL_LEFT`（U+F053）或中文/`>` 字形，请使用导出包内生成的字体控件或在实机换用包含这些字形的字体 |
+| 菜单层级切换后标题/返回按钮异常 | 检查是否误删了生成代码中 `lv_menu_set_mode_root_back_btn()` 在 `lv_menu_set_page()` 之前的调用顺序；`lv_menu_set_mode_root_back_btn()` 之后不要再调用会重置菜单的 API |
 | FreeRTOS 下在中断里调用 `lv_tick_inc` 正常但界面不动 | LVGL 非线程安全，确保 `lv_timer_handler()` 与所有控件操作都在同一任务；其他任务不要直接调用 LVGL API |
 
 ---
 
 ## 14. 验证范围声明
 
-- 已完成（PC 上真实执行）：用真实 LVGL 8.3.11 源码 + GCC 编译导出示例并在宿主机运行 93 项断言；用 1.1 专用验证工程（`exports/v11-export.zip`，含新控件 / Flex+Grid / 设计令牌 / 逻辑流程 / 表达式与 CSV 回放 / Modbus 通信映射）在真实 LVGL 8.3.11 上运行 116 项断言；3 个内置模板的导出代码在真实 LVGL 头文件下通过 `-fsyntax-only -Wall` 语法检查；用 `arm-none-eabi-gcc` 以 Cortex-M4 参数交叉编译示例的全部 LVGL 与生成代码、链接 ELF，确认关键符号存在、无未定义符号并统计体积。详见 [测试报告.md](测试报告.md)。
-- 未完成、必须由你在实机上完成并验证：LCD 控制器/总线初始化、显示刷写与时序、触摸芯片读取与校准、背光、SysTick/FreeRTOS 节拍集成、用户硬件函数（电机/报警/参数存储）的真实行为、新控件（表格/日历/二维码/滚轮/列表）与自动布局的实机渲染效果、逻辑流程在实机负载下的定时精度、通信映射与真实串口/网口/CAN 驱动的联调、实际 Flash/RAM 与帧率。
+- 已完成（PC 上真实执行）：用真实 LVGL 8.3.11 源码 + GCC 编译导出示例并在宿主机运行 93 项断言；用 1.1 专用验证工程（`exports/v11-export.zip`，含新控件 / Flex+Grid / 设计令牌 / 逻辑流程 / 表达式与 CSV 回放 / Modbus 通信映射）在真实 LVGL 8.3.11 上运行 116 项断言；用 1.2 图形验证工程（`exports/v12-export.zip`，13 个 `shape` 控件）在真实 LVGL 8.3.11 上以 800×480 RGB565 整屏缓冲做 75 项像素级断言；用 1.3 多级菜单验证工程（`exports/v13-export.zip`，两页 3 个 `menu` 控件）在真实 LVGL 8.3.11 上运行 91 项 `lv_menu` 运行时断言；3 个内置模板的导出代码在真实 LVGL 头文件下通过 `-fsyntax-only -Wall` 语法检查；用 `arm-none-eabi-gcc` 以 Cortex-M4 参数交叉编译示例的全部 LVGL 与生成代码、链接 ELF，确认关键符号存在、无未定义符号并统计体积（1.3 菜单夹具另做过 ARM GCC 语法检查，未链接 ELF）。详见 [测试报告.md](测试报告.md)。
+- 未完成、必须由你在实机上完成并验证：LCD 控制器/总线初始化、显示刷写与时序、触摸芯片读取与校准、背光、SysTick/FreeRTOS 节拍集成、用户硬件函数（电机/报警/参数存储）的真实行为、新控件（表格/日历/二维码/滚轮/列表/多级菜单）与自动布局的实机渲染效果、逻辑流程在实机负载下的定时精度、通信映射与真实串口/网口/CAN 驱动的联调、实际 Flash/RAM 与帧率。
 - 本仓库不包含任何厂商 LCD/触摸驱动代码，也没有对正点原子 4.3 寸模块的控制器型号做假设或内置初始化序列；请以你手中模块的厂商例程为准实现 `port/` 下的接口。

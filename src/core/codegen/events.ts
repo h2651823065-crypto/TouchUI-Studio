@@ -1,5 +1,6 @@
 import type { Action } from '../../types';
 import type { GenContext, WidgetGen } from './context';
+import { flattenMenuEntries, menuEntryAction } from '../menu';
 import { cBool, cFloat, cInt, cString, hexToLvColor } from './util';
 
 function targetExpr(ctx: GenContext, targetId: string): { ptr: string; wg?: WidgetGen } {
@@ -158,8 +159,17 @@ function genAction(a: Action, ctx: GenContext): string[] {
 
 export function collectCalledFunctions(ctx: GenContext): string[] {
   const set = new Set<string>();
-  for (const page of ctx.project.pages) for (const w of page.widgets) for (const ev of w.events) for (const a of ev.actions) {
-    if (a.type === 'call_c' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(a.functionName)) set.add(a.functionName);
+  for (const page of ctx.project.pages) for (const w of page.widgets) {
+    for (const ev of w.events) for (const a of ev.actions) {
+      if (a.type === 'call_c' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(a.functionName)) set.add(a.functionName);
+    }
+    // 多级菜单条目动作中引用的用户 C 函数（与事件 / 流程一致：弱符号空桩按需生成）
+    if (w.type === 'menu') {
+      for (const fe of flattenMenuEntries(w.menuEntries ?? [])) {
+        const a = menuEntryAction(fe.entry);
+        if (a && a.type === 'call_c' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(a.functionName)) set.add(a.functionName);
+      }
+    }
   }
   // 逻辑流程中的「调用 C 函数」节点同样需要用户实现（或弱符号空桩）
   for (const fg of ctx.flows) {
@@ -225,6 +235,22 @@ ${lines.map((l) => '        ' + l).join('\n')}
 ${flowFns.map((fn) => `        ${fn}();`).join('\n')}
         break;`);
     }
+  }
+  // 菜单叶子条目的点击动作（复用同一套事件分发与动作生成）
+  for (const [key, id] of ctx.menuEventIds) {
+    const sep = key.indexOf(':');
+    const wid = key.slice(0, sep);
+    const entryId = key.slice(sep + 1);
+    const wg = ctx.widgetById.get(wid);
+    if (!wg) continue;
+    const fe = flattenMenuEntries(wg.widget.menuEntries ?? []).find((x) => x.entry.id === entryId);
+    if (!fe) continue;
+    const action = menuEntryAction(fe.entry);
+    if (!action) continue;
+    const lines = genAction(action, ctx);
+    cases.push(`    case ${id}: /* ${wg.widget.name} · 菜单项「${fe.entry.label}」 */
+${lines.map((l) => '        ' + l).join('\n')}
+        break;`);
   }
   const called = collectCalledFunctions(ctx);
   const decls = called.length ? called.map((f) => `void ${f}(void);`).join('\n') : '/* 没有调用自定义 C 函数 */';

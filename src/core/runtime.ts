@@ -2,6 +2,7 @@ import type { Action, Flow, FlowNode, FlowNodeConfig, Project, RuntimeWidgetStat
 import { csvReplayValue } from './replay';
 import { evalScript } from './expr';
 import { computeImuSample, defaultImuSim, imuVarValues, sanitizeImuSim, stepImuSim, type ImuAngles, type ImuSample } from './imu';
+import { hasMenuChildren, menuEntryAction, resolveMenuLevel } from './menu';
 
 export type VarValue = number | boolean | string;
 
@@ -29,6 +30,8 @@ export interface RuntimeState {
   /** 3D 姿态 / 陀螺仪模拟最近一帧姿态与六轴采样 */
   imuAngles?: ImuAngles;
   imuSample?: ImuSample;
+  /** 多级菜单当前展开路径：widgetId -> 兄弟索引路径（仅在仿真运行时使用，不导出） */
+  menuPaths: Record<string, number[]>;
 }
 
 export interface LogOptions {
@@ -189,6 +192,7 @@ export function initRuntime(project: Project): RuntimeState {
     flowDelays: [],
     flowDelaySeq: 0,
     flowRuns: {},
+    menuPaths: {},
   };
   for (const v of project.variables) runtime.vars[v.id] = parseVarInitial(v);
   for (const page of project.pages) {
@@ -570,6 +574,39 @@ export function applyWidgetInput(project: Project, runtime: RuntimeState, widget
     }
   }
   if (opts.fire !== false) fireEvent(project, runtime, widgetId, 'value_changed');
+}
+
+/** 模拟菜单控件点击当前层级的一项：子菜单进入下一级，叶子条目执行其动作；返回是否命中有效条目 */
+export function activateMenuItem(project: Project, runtime: RuntimeState, widgetId: string, index: number): boolean {
+  const found = findWidget(project, widgetId);
+  if (!found) return false;
+  const w = found.widget;
+  if (w.type !== 'menu') return false;
+  if (w.binding?.mode === 'readOnly') return false;
+  const level = resolveMenuLevel(w.menuEntries ?? [], w.menuTitle ?? '', runtime.menuPaths[widgetId] ?? []);
+  const entry = level.items[index];
+  if (!entry) return false;
+  if (hasMenuChildren(entry)) {
+    runtime.menuPaths[widgetId] = [...level.path, index];
+    pushLog(runtime, 'event', `菜单「${w.name}」进入子菜单「${entry.label}」`);
+    return true;
+  }
+  const action = menuEntryAction(entry);
+  pushLog(runtime, 'event', `菜单「${w.name}」点击「${entry.label}」`);
+  if (action) executeAction(project, runtime, action, widgetId);
+  return true;
+}
+
+/** 模拟菜单返回按钮：从当前子菜单退回上一级；已在根层时返回 false（与 LVGL lv_menu 根层返回行为一致） */
+export function menuNavigateBack(project: Project, runtime: RuntimeState, widgetId: string): boolean {
+  const found = findWidget(project, widgetId);
+  if (!found || found.widget.type !== 'menu') return false;
+  const w = found.widget;
+  const level = resolveMenuLevel(w.menuEntries ?? [], w.menuTitle ?? '', runtime.menuPaths[widgetId] ?? []);
+  if (level.path.length === 0) return false;
+  runtime.menuPaths[widgetId] = level.path.slice(0, -1);
+  pushLog(runtime, 'event', `菜单「${w.name}」返回上一级`);
+  return true;
 }
 
 export function keypadPress(project: Project, runtime: RuntimeState, keypadId: string, key: string): void {

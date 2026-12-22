@@ -1,11 +1,15 @@
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
-  ChevronDown, ChevronRight, Plus, Trash2, Copy, ClipboardPaste, AlignLeft, AlignCenter, AlignRight, Move, SlidersHorizontal, Info, MousePointerClick, Puzzle,
+  ChevronDown, ChevronRight, Plus, Trash2, Copy, ClipboardPaste, AlignLeft, AlignCenter, AlignRight, Move, SlidersHorizontal, Info, MousePointerClick, Puzzle, ArrowUp, ArrowDown, CornerDownRight,
 } from 'lucide-react';
 import { useEditor, type AlignKind } from '../store/editorStore';
-import type { Action, ColorProp, EventTrigger, LayoutConfig, ShapeKind, Widget } from '../types';
+import type { Action, ColorProp, EventTrigger, LayoutConfig, MenuEntry, MenuEntryAction, ShapeKind, Widget } from '../types';
 import { ACTION_LABELS, defaultLayout, EVENT_LABELS } from '../core/defaults';
+import {
+  MAX_MENU_DEPTH, MAX_MENU_ENTRIES, MENU_ACTIONS, MENU_ACTION_LABELS, addMenuEntry, hasMenuChildren, menuEntryCount, menuMaxDepth,
+  moveMenuEntry, newMenuEntryId, removeMenuEntry, updateMenuEntry,
+} from '../core/menu';
 import { bindingSupported } from '../core/codegen/variables';
 import { WidgetTypeIcon } from './WidgetIcon';
 import { fontCssFamily } from '../core/assets';
@@ -292,6 +296,183 @@ function BindingEditor({ widget }: { widget: Widget }) {
   );
 }
 
+/* ============================== 多级菜单树编辑（1.3 menu 控件） ============================== */
+function MenuEntriesEditor({ widget }: { widget: Widget }) {
+  const project = useEditor((s) => s.project);
+  const updateWidget = useEditor((s) => s.updateWidget);
+  const toast = useEditor((s) => s.toast);
+  const entries = widget.menuEntries ?? [];
+  const total = menuEntryCount(entries);
+  const maxDepth = menuMaxDepth(entries);
+  const setEntries = (next: MenuEntry[]) => updateWidget(widget.id, { menuEntries: next });
+
+  const addChild = (parentId: string) => {
+    const res = addMenuEntry(entries, { id: newMenuEntryId(), label: '子菜单项', action: 'none', children: [] }, { parentId });
+    if (res.error) toast(res.error, 'warn');
+    else setEntries(res.entries);
+  };
+  const addSibling = (afterId: string) => {
+    const res = addMenuEntry(entries, { id: newMenuEntryId(), label: '菜单项', action: 'none', children: [] }, { afterId });
+    if (res.error) toast(res.error, 'warn');
+    else setEntries(res.entries);
+  };
+  const addRoot = () => {
+    const res = addMenuEntry(entries, { id: newMenuEntryId(), label: `菜单项 ${total + 1}`, action: 'none', children: [] });
+    if (res.error) toast(res.error, 'warn');
+    else setEntries(res.entries);
+  };
+
+  const renderRow = (entry: MenuEntry, level: number, siblingIndex: number, siblingCount: number): ReactNode => {
+    const children = entry.children ?? [];
+    const isSubmenu = hasMenuChildren(entry);
+    return (
+      <div
+        key={entry.id}
+        className="menu-tree-row"
+        data-testid={`menu-entry-${entry.id}`}
+        data-entry-id={entry.id}
+        data-depth={level}
+        style={{
+          marginLeft: (level - 1) * 12,
+          borderLeft: level > 1 ? '2px solid var(--border)' : undefined,
+          padding: level > 1 ? '6px 0 6px 8px' : '6px 0',
+          borderBottom: '1px solid var(--border)',
+        }}
+      >
+        <div className="field-inline" style={{ gap: 4 }}>
+          <span className="badge" title={`第 ${level} 级`} style={{ flex: '0 0 auto', fontSize: 10, padding: '1px 5px' }}>L{level}</span>
+          <input
+            className="input"
+            data-testid={`menu-entry-label-${entry.id}`}
+            value={entry.label}
+            placeholder="菜单项名称"
+            onChange={(e) => setEntries(updateMenuEntry(entries, entry.id, { label: e.target.value }))}
+            style={{ flex: 1, minWidth: 0 }}
+          />
+          <button className="mini-btn" title="上移" data-testid={`menu-entry-up-${entry.id}`} disabled={siblingIndex === 0}
+            onClick={() => setEntries(moveMenuEntry(entries, entry.id, -1))}><ArrowUp size={12} /></button>
+          <button className="mini-btn" title="下移" data-testid={`menu-entry-down-${entry.id}`} disabled={siblingIndex >= siblingCount - 1}
+            onClick={() => setEntries(moveMenuEntry(entries, entry.id, 1))}><ArrowDown size={12} /></button>
+          <button className="mini-btn danger" title="删除菜单项（含子项）" data-testid={`menu-entry-remove-${entry.id}`}
+            onClick={() => setEntries(removeMenuEntry(entries, entry.id))}><Trash2 size={12} /></button>
+        </div>
+        <div className="field-inline" style={{ gap: 4, marginTop: 4 }}>
+          {isSubmenu ? (
+            <span className="hint" data-testid={`menu-entry-submenu-${entry.id}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <CornerDownRight size={12} /> 子菜单 · {menuEntryCount(children)} 项（点击进入下一级）
+            </span>
+          ) : (
+            <>
+              <select
+                className="select"
+                data-testid={`menu-entry-action-${entry.id}`}
+                value={entry.action ?? 'none'}
+                onChange={(e) => {
+                  const action = e.target.value as MenuEntryAction;
+                  const patch: Partial<MenuEntry> = { action };
+                  const firstVar = project.variables[0];
+                  if (action === 'goto_page' && !entry.pageId) patch.pageId = project.pages[0]?.id;
+                  if (action === 'set_var') {
+                    if (!entry.variableId && firstVar) patch.variableId = firstVar.id;
+                    if (entry.value === undefined) patch.value = firstVar?.type === 'bool' ? 'false' : firstVar?.type === 'string' ? '' : '0';
+                  }
+                  if (action === 'call_c' && entry.functionName === undefined) patch.functionName = '';
+                  setEntries(updateMenuEntry(entries, entry.id, patch));
+                }}
+                style={{ flex: 1, minWidth: 0 }}
+              >
+                {MENU_ACTIONS.map((a) => <option key={a} value={a}>{MENU_ACTION_LABELS[a]}</option>)}
+              </select>
+              {entry.action === 'goto_page' && (
+                <select
+                  className="select"
+                  data-testid={`menu-entry-page-${entry.id}`}
+                  value={entry.pageId ?? ''}
+                  onChange={(e) => setEntries(updateMenuEntry(entries, entry.id, { pageId: e.target.value }))}
+                  style={{ flex: 1, minWidth: 0 }}
+                >
+                  {!entry.pageId && <option value="">— 选择页面 —</option>}
+                  {project.pages.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                </select>
+              )}
+              {entry.action === 'set_var' && (
+                <>
+                  <select
+                    className="select"
+                    data-testid={`menu-entry-var-${entry.id}`}
+                    value={entry.variableId ?? ''}
+                    onChange={(e) => setEntries(updateMenuEntry(entries, entry.id, { variableId: e.target.value }))}
+                    style={{ flex: 1, minWidth: 0 }}
+                  >
+                    {!entry.variableId && <option value="">— 选择变量 —</option>}
+                    {project.variables.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
+                  </select>
+                  <input
+                    className="input"
+                    data-testid={`menu-entry-value-${entry.id}`}
+                    value={entry.value ?? ''}
+                    placeholder="值"
+                    onChange={(e) => setEntries(updateMenuEntry(entries, entry.id, { value: e.target.value }))}
+                    style={{ width: 66, flex: '0 0 auto' }}
+                  />
+                </>
+              )}
+              {entry.action === 'call_c' && (
+                <input
+                  className="input mono"
+                  data-testid={`menu-entry-fn-${entry.id}`}
+                  value={entry.functionName ?? ''}
+                  placeholder="函数名，如 Motor_Start"
+                  spellCheck={false}
+                  onChange={(e) => setEntries(updateMenuEntry(entries, entry.id, { functionName: e.target.value }))}
+                  style={{ flex: 1, minWidth: 0 }}
+                />
+              )}
+            </>
+          )}
+        </div>
+        <div className="field-inline" style={{ gap: 4, marginTop: 4 }}>
+          <button
+            className="btn sm"
+            data-testid={`menu-entry-add-child-${entry.id}`}
+            disabled={level >= MAX_MENU_DEPTH || total >= MAX_MENU_ENTRIES}
+            title={level >= MAX_MENU_DEPTH ? `最多支持 ${MAX_MENU_DEPTH} 级嵌套` : '添加子菜单项（进入下一级）'}
+            onClick={() => addChild(entry.id)}
+          >
+            <Plus size={11} /> 子项
+          </button>
+          <button
+            className="btn sm"
+            data-testid={`menu-entry-add-sibling-${entry.id}`}
+            disabled={total >= MAX_MENU_ENTRIES}
+            title="在当前项之后添加同级菜单项"
+            onClick={() => addSibling(entry.id)}
+          >
+            <Plus size={11} /> 同级
+          </button>
+          {isSubmenu && <span className="hint" style={{ marginLeft: 'auto' }}>删除子项后恢复为可配置动作的叶子项</span>}
+        </div>
+        {children.map((child, ci) => renderRow(child, level + 1, ci, children.length))}
+      </div>
+    );
+  };
+
+  return (
+    <div data-testid="menu-tree-editor">
+      <div className="field-inline" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
+        <span className="hint" data-testid="menu-tree-summary" style={{ margin: 0 }}>共 {total} 项 · 最大 {maxDepth} 级（上限 {MAX_MENU_DEPTH} 级 / {MAX_MENU_ENTRIES} 项）</span>
+        <button className="btn sm" data-testid="menu-entry-add-root" disabled={total >= MAX_MENU_ENTRIES} onClick={addRoot}>
+          <Plus size={11} /> 顶级项
+        </button>
+      </div>
+      <div data-testid="menu-tree" style={{ borderTop: '1px solid var(--border)' }}>
+        {entries.length === 0 && <div className="hint" style={{ padding: '10px 0' }}>菜单还没有条目，点击「顶级项」添加第一项。</div>}
+        {entries.map((entry, i) => renderRow(entry, 1, i, entries.length))}
+      </div>
+    </div>
+  );
+}
+
 function resizeTableMatrix(w: Widget, rows: number, cols: number): string[][] {
   const prev = w.tableData ?? [];
   return Array.from({ length: rows }, (_, r) => Array.from({ length: cols }, (_, c) => prev[r]?.[c] ?? ''));
@@ -404,7 +585,7 @@ function SingleInspector({ widget }: { widget: Widget }) {
   const fontAssets = project.assets.filter((a) => a.kind === 'font');
   const imageAssets = project.assets.filter((a) => a.kind === 'image');
   const { width: W, height: H } = screenDims(project.screen);
-  const textWidgets = ['label', 'button', 'checkbox', 'textarea', 'dropdown', 'value', 'keypad'];
+  const textWidgets = ['label', 'button', 'checkbox', 'textarea', 'dropdown', 'value', 'keypad', 'menu'];
   const showsText = textWidgets.includes(widget.type);
   const isValue = widget.type === 'value';
   const pageWidgets = panels?.widgets ?? [];
@@ -606,6 +787,33 @@ function SingleInspector({ widget }: { widget: Widget }) {
         );
       })()}
 
+      {widget.type === 'menu' && (
+        <Section title="菜单属性（多级菜单树）">
+          <Row label="根标题">
+            <input
+              className="input"
+              data-testid="menu-title"
+              value={widget.menuTitle ?? ''}
+              placeholder="显示在顶部标题栏（留空隐藏）"
+              onChange={(e) => upd({ menuTitle: e.target.value })}
+            />
+          </Row>
+          <label className="check-row">
+            <input type="checkbox" data-testid="menu-root-back" checked={!!widget.menuRootBack} onChange={(e) => upd({ menuRootBack: e.target.checked })} />
+            根页面显示返回按钮（LV_MENU_ROOT_BACK_BTN_ENABLED）
+          </label>
+          <div className="hint">
+            根页面返回按钮在 LVGL 中仅显示按钮本身（<code>lv_menu_back_btn_is_root</code> 判定为根层，不再弹栈）；需要离开页面请在控件「触摸事件」或 <code>ui_user.c</code> 中处理。
+          </div>
+          <MenuEntriesEditor widget={widget} />
+          <div className="hint">
+            导出为 LVGL 8.3 <code>lv_menu</code>：有子项的条目点击时通过 <code>lv_menu_set_load_page_event()</code> 进入子页面；
+            叶子条目按所选动作生成 <code>ui_events.c</code> 动作（跳转页面 / 返回上一页 / 设置变量 / 调用 C 函数）。最多 {MAX_MENU_DEPTH} 级、{MAX_MENU_ENTRIES} 项；
+            标题与条目文字使用「文本属性」中的字体、字号与文字颜色。导出的工程需在 <code>lv_conf.h</code> 中开启 <code>LV_USE_MENU 1</code>。
+          </div>
+        </Section>
+      )}
+
       <Section title="布局归属">
         <Row label="父容器">
           <select className="select" data-testid="widget-parent" value={widget.parentId ?? ''} onChange={(e) => setWidgetParent(widget.id, e.target.value || null)}>
@@ -629,11 +837,13 @@ function SingleInspector({ widget }: { widget: Widget }) {
             <Row label="文字颜色"><ColorField value={widget.textColor} onChange={(v) => upd({ textColor: v })} /></Row>
             <div className="grid-2">
               <Row label="字号"><NumField value={widget.fontSize} min={6} max={128} onChange={(n) => upd({ fontSize: n })} suffix="px" /></Row>
-              <Row label="对齐">
-                <select className="select" value={widget.textAlign} onChange={(e) => upd({ textAlign: e.target.value as Widget['textAlign'] })}>
-                  <option value="left">左对齐</option><option value="center">居中</option><option value="right">右对齐</option>
-                </select>
-              </Row>
+              {widget.type !== 'menu' && (
+                <Row label="对齐">
+                  <select className="select" value={widget.textAlign} onChange={(e) => upd({ textAlign: e.target.value as Widget['textAlign'] })}>
+                    <option value="left">左对齐</option><option value="center">居中</option><option value="right">右对齐</option>
+                  </select>
+                </Row>
+              )}
             </div>
             <Row label="字体">
               <select className="select" value={widget.fontFamily} onChange={(e) => upd({ fontFamily: e.target.value })}>
@@ -875,7 +1085,7 @@ function SingleInspector({ widget }: { widget: Widget }) {
       <Section title="LVGL 导出属性" defaultOpen={false}>
         <div className="hint" style={{ lineHeight: 1.8 }}>
           导出目标：<b>LVGL 8.3</b> / C 语言 / RGB565。<br />
-          控件对象：<code>lv_{({ value: 'label', label: 'label', led: 'obj', panel: 'obj', qrcode: 'qrcode', table: 'table', calendar: 'calendar', roller: 'roller', list: 'list', shape: 'obj' } as Record<string, string>)[widget.type] ?? widget.type}_create()</code><br />
+          控件对象：<code>lv_{({ value: 'label', label: 'label', led: 'obj', panel: 'obj', qrcode: 'qrcode', table: 'table', calendar: 'calendar', roller: 'roller', list: 'list', shape: 'obj', menu: 'menu' } as Record<string, string>)[widget.type] ?? widget.type}_create()</code><br />
           字体：{widget.fontFamily === 'default' ? 'LV_FONT_DEFAULT（内置 Montserrat，不含中文）' : `&ui_font_${widget.fontFamily.replace(/[^A-Za-z0-9_]/g, '_')}_${Math.round(widget.fontSize)}（按实际字符裁剪）`}<br />
           绑定：{widget.binding ? (project.variables.find((v) => v.id === widget.binding?.variableId)?.name ? `ui_var_${project.variables.find((v) => v.id === widget.binding?.variableId)?.name}` : '—') : '无'}<br />
           事件：{widget.events.reduce((n, e) => n + e.actions.length, 0)} 个动作

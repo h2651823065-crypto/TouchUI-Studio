@@ -56,7 +56,7 @@ function ControlsTab() {
     { name: '基础控件', types: ['label', 'button', 'image', 'panel'] },
     { name: '输入控件', types: ['switch', 'slider', 'checkbox', 'dropdown', 'textarea', 'keypad', 'roller'] },
     { name: '显示控件', types: ['bar', 'arc', 'led', 'value', 'chart'] },
-    { name: '高级控件', types: ['table', 'calendar', 'qrcode', 'list'] },
+    { name: '高级控件', types: ['table', 'calendar', 'qrcode', 'list', 'menu'] },
     { name: '图形控件', types: ['shape'] },
   ];
   return (

@@ -865,6 +865,199 @@ async function main() {
     await page.waitForSelector('[data-testid="preview-overlay"]', { state: 'detached' });
     await page.screenshot({ path: path.join(SHOT_DIR, 'e2e-11-v12-integrated.png') });
 
+    section('12. 1.3 新功能：目标 UI 多级菜单控件 menu（菜单树编辑 / 预览交互 / 导出 lv_menu）');
+    // ---- 12.1 准备第二个页面（用于菜单 goto_page 动作） ----
+    await page.click('[data-testid="tab-pages"]');
+    await page.click('[data-testid="add-page"]');
+    await page.waitForTimeout(250);
+    check((await pageCount()) === 2, '新建第 2 个页面用于菜单跳转动作');
+    await clickRow('[data-testid="page-item-0"]');
+    await page.waitForTimeout(200);
+    check((await widgetCount()) === 1, '切回第 1 页（含 1 个 shape 控件）');
+    // 新增独立变量 var_3（避开第 11 段映射到陀螺仪仿真的 var_1 / var_2）
+    await page.click('[data-testid="tab-variables"]');
+    await page.click('[data-testid="add-variable"]');
+    await page.waitForTimeout(200);
+    check((await page.locator('[data-testid^="var-card-"]').count()) === 3, '新增第 3 个变量 var_3 用于菜单 set_var 动作');
+
+    // ---- 12.2 控件库添加菜单控件并检查默认属性 / 菜单树编辑器 ----
+    await page.click('[data-testid="tab-controls"]');
+    check((await page.locator('[data-testid="lib-menu"]').count()) === 1, '控件库「高级控件」分组包含多级菜单 menu');
+    await page.click('[data-testid="lib-menu"]');
+    await page.waitForTimeout(250);
+    check((await widgetCount()) === 2 && (await selectedCount()) === 1, '添加菜单控件后控件数 +1 并自动选中');
+    check((await page.inputValue('[data-testid="menu-title"]')) === '主菜单', '菜单控件默认根标题「主菜单」');
+    check(!(await page.isChecked('[data-testid="menu-root-back"]')), '菜单控件默认不启用根返回按钮');
+    check((await page.locator('[data-testid="menu-tree-editor"]').count()) === 1, '属性面板显示菜单树编辑器');
+    const summary0 = await page.locator('[data-testid="menu-tree-summary"]').innerText();
+    check(summary0.includes('共 8 项') && summary0.includes('最大 3 级'), '默认菜单树 8 项 / 最大 3 级', summary0);
+    const rowCount0 = await page.locator('[data-testid="menu-tree"] .menu-tree-row').count();
+    check(rowCount0 === 8, '菜单树渲染 8 行（含各级子项）', String(rowCount0));
+    const depthCounts = await page.locator('[data-testid="menu-tree"] .menu-tree-row').evaluateAll((rows) => {
+      const m = { 1: 0, 2: 0, 3: 0 };
+      for (const r of rows) m[r.getAttribute('data-depth')] = (m[r.getAttribute('data-depth')] || 0) + 1;
+      return m;
+    });
+    check(depthCounts[1] === 3 && depthCounts[2] === 3 && depthCounts[3] === 2, '默认菜单层级分布 3 / 3 / 2', JSON.stringify(depthCounts));
+    check((await page.inputValue('[data-testid="menu-entry-label-mi_motor_start"]')) === '启动电机', '默认叶子条目名称「启动电机」');
+    check((await page.inputValue('[data-testid="menu-entry-action-mi_motor_start"]')) === 'call_c' && (await page.inputValue('[data-testid="menu-entry-fn-mi_motor_start"]')) === 'Motor_Start', '默认叶子动作：call_c Motor_Start');
+    check((await page.locator('[data-testid="menu-entry-submenu-mi_run"]').count()) === 1, '含子项的条目显示「子菜单」标记');
+    check((await page.locator('[data-testid="menu-entry-action-mi_run"]').count()) === 0, '子菜单条目不可配置动作');
+
+    // ---- 12.3 属性编辑：根标题 / 根返回按钮 / 条目改名 / 动作切换 / 增删 / 移动 ----
+    await page.fill('[data-testid="menu-title"]', 'E2E 主菜单');
+    await page.waitForTimeout(120);
+    check((await page.inputValue('[data-testid="menu-title"]')) === 'E2E 主菜单', '修改菜单根标题');
+    await page.check('[data-testid="menu-root-back"]');
+    await page.waitForTimeout(120);
+    check(await page.isChecked('[data-testid="menu-root-back"]'), '启用根页面返回按钮');
+
+    await page.fill('[data-testid="menu-entry-label-mi_motor_start"]', '启动电机E2E');
+    await page.waitForTimeout(120);
+    check((await page.inputValue('[data-testid="menu-entry-label-mi_motor_start"]')) === '启动电机E2E', '修改叶子条目名称');
+
+    // mi_back：go_back → goto_page（选择第 2 页）并改名
+    await page.selectOption('[data-testid="menu-entry-action-mi_back"]', 'goto_page');
+    await page.waitForTimeout(150);
+    check((await page.locator('[data-testid="menu-entry-page-mi_back"]').count()) === 1, '切换为「跳转页面」后出现页面选择');
+    await page.selectOption('[data-testid="menu-entry-page-mi_back"]', { index: 1 });
+    await page.fill('[data-testid="menu-entry-label-mi_back"]', '打开第 2 页');
+    await page.waitForTimeout(150);
+    check((await page.locator('[data-testid="menu-entry-page-mi_back"] option:checked').innerText()) === '页面 2', 'goto_page 目标选择第 2 页');
+
+    // mi_param_temp：无动作 → call_c（输入函数名）→ set_var（选择变量并填值）
+    await page.selectOption('[data-testid="menu-entry-action-mi_param_temp"]', 'call_c');
+    await page.waitForTimeout(120);
+    await page.fill('[data-testid="menu-entry-fn-mi_param_temp"]', 'E2E_Menu_Cb');
+    await page.waitForTimeout(120);
+    check((await page.inputValue('[data-testid="menu-entry-fn-mi_param_temp"]')) === 'E2E_Menu_Cb', '叶子条目切换为 call_c 并填写函数名');
+    await page.selectOption('[data-testid="menu-entry-action-mi_param_temp"]', 'set_var');
+    await page.waitForTimeout(120);
+    await page.selectOption('[data-testid="menu-entry-var-mi_param_temp"]', { label: 'var_3' });
+    await page.fill('[data-testid="menu-entry-value-mi_param_temp"]', '42');
+    await page.waitForTimeout(120);
+    check((await page.inputValue('[data-testid="menu-entry-value-mi_param_temp"]')) === '42'
+      && (await page.locator('[data-testid="menu-entry-var-mi_param_temp"] option:checked').innerText()) === 'var_3', '叶子条目切换为 set_var（var_3 = 42）');
+
+    // 添加子项 → 父项变为子菜单；删除子项 → 恢复为叶子
+    await page.click('[data-testid="menu-entry-add-child-mi_run_mode"]');
+    await page.waitForTimeout(150);
+    let summary = await page.locator('[data-testid="menu-tree-summary"]').innerText();
+    check(summary.includes('共 9 项') && (await page.locator('[data-testid="menu-entry-submenu-mi_run_mode"]').count()) === 1
+      && (await page.locator('[data-testid="menu-entry-action-mi_run_mode"]').count()) === 0, '为叶子条目添加子项后成为子菜单（共 9 项）', summary);
+    const addedChildIdx = await page.locator('[data-testid="menu-tree"] .menu-tree-row[data-depth="3"]').evaluateAll((rows) => rows.findIndex((r) => r.querySelector('input[data-testid^="menu-entry-label-"]')?.value === '子菜单项'));
+    check(addedChildIdx >= 0, '新子项以默认名称「子菜单项」出现在第 3 级');
+    await page.locator('[data-testid="menu-tree"] .menu-tree-row[data-depth="3"]').nth(addedChildIdx).locator('[data-testid^="menu-entry-remove-"]').click();
+    await page.waitForTimeout(150);
+    summary = await page.locator('[data-testid="menu-tree-summary"]').innerText();
+    check(summary.includes('共 8 项') && (await page.locator('[data-testid="menu-entry-action-mi_run_mode"]').count()) === 1, '删除子项后恢复为可配置动作的叶子（共 8 项）', summary);
+
+    // 添加 / 删除顶级项
+    await page.click('[data-testid="menu-entry-add-root"]');
+    await page.waitForTimeout(150);
+    summary = await page.locator('[data-testid="menu-tree-summary"]').innerText();
+    const rootRowsAfterAdd = await page.locator('[data-testid="menu-tree"] .menu-tree-row[data-depth="1"]').count();
+    check(summary.includes('共 9 项') && rootRowsAfterAdd === 4, '添加顶级菜单项（共 9 项 / 根层 4 项）', summary);
+    await page.locator('[data-testid="menu-tree"] .menu-tree-row[data-depth="1"]').last().locator('[data-testid^="menu-entry-remove-"]').click();
+    await page.waitForTimeout(150);
+    summary = await page.locator('[data-testid="menu-tree-summary"]').innerText();
+    check(summary.includes('共 8 项') && (await page.locator('[data-testid="menu-tree"] .menu-tree-row[data-depth="1"]').count()) === 3, '删除顶级菜单项（回到 8 项 / 根层 3 项）', summary);
+
+    // 同级移动：下移再上移恢复
+    const firstRootLabel = () => page.locator('[data-testid="menu-tree"] .menu-tree-row[data-depth="1"]').first().locator('input[data-testid^="menu-entry-label-"]').first().inputValue();
+    check((await firstRootLabel()) === '运行控制', '根层首项初始为「运行控制」');
+    await page.click('[data-testid="menu-entry-down-mi_run"]');
+    await page.waitForTimeout(150);
+    check((await firstRootLabel()) === '参数设置', '下移「运行控制」后根层首项变为「参数设置」');
+    await page.click('[data-testid="menu-entry-up-mi_run"]');
+    await page.waitForTimeout(150);
+    check((await firstRootLabel()) === '运行控制', '上移「运行控制」恢复根层顺序');
+    // 为预览保留一个新增的第 3 级子菜单：工作模式 → 子菜单项
+    await page.click('[data-testid="menu-entry-add-child-mi_run_mode"]');
+    await page.waitForTimeout(150);
+    check((await page.locator('[data-testid="menu-tree-summary"]').innerText()).includes('共 9 项')
+      && (await page.locator('[data-testid="menu-entry-submenu-mi_run_mode"]').count()) === 1
+      && (await page.locator('[data-testid="menu-tree"] .menu-tree-row[data-depth="3"]').count()) === 3, '再次添加子项形成第 3 级子菜单（共 9 项 / 3 级 3 项）');
+    await page.screenshot({ path: path.join(SHOT_DIR, 'e2e-12-v13-menu-editor.png') });
+
+    // ---- 12.4 运行预览：多级菜单交互、动作与返回按钮 ----
+    await page.click('[data-testid="tb-run"]');
+    await page.waitForSelector('[data-testid="preview-overlay"]');
+    await page.waitForSelector('[data-testid="preview-stage"]');
+    await page.waitForTimeout(450);
+    check((await page.locator('[data-testid="preview-stage"]').getAttribute('data-page-name')) === '主页面', '预览从主页面开始');
+    const pvMenu = page.locator('[data-widget-type="menu"]');
+    check((await pvMenu.count()) === 1, '预览渲染菜单控件');
+    check((await pvMenu.locator('[data-testid="pv-menu-title"]').innerText()) === 'E2E 主菜单', '预览标题栏显示根标题「E2E 主菜单」');
+    check((await pvMenu.locator('[data-testid="pv-menu-back"]').count()) === 1, '启用根返回按钮时预览显示返回按钮');
+    check((await pvMenu.locator('[data-testid^="pv-menu-item-"]').count()) === 3, '预览根层显示 3 个菜单项');
+    check((await pvMenu.locator('[data-testid="pv-menu-item-0"]').innerText()).includes('运行控制'), '预览根层第 1 项为「运行控制」');
+    // 根层点击返回按钮：不弹栈、标题不变
+    await pvMenu.locator('[data-testid="pv-menu-back"]').click();
+    await page.waitForTimeout(150);
+    check((await pvMenu.locator('[data-testid="pv-menu-title"]').innerText()) === 'E2E 主菜单', '根层点击返回按钮不切换页面');
+
+    // 进入子菜单：运行控制 → 工作模式（新增子项）→ 返回
+    await pvMenu.locator('[data-testid="pv-menu-item-0"]').click();
+    await page.waitForTimeout(150);
+    check((await pvMenu.locator('[data-testid="pv-menu-title"]').innerText()) === '运行控制' && (await pvMenu.locator('[data-testid^="pv-menu-item-"]').count()) === 2, '点击子菜单进入第 2 级「运行控制」（2 项）');
+    await pvMenu.locator('[data-testid="pv-menu-item-1"]').click();
+    await page.waitForTimeout(150);
+    check((await pvMenu.locator('[data-testid="pv-menu-title"]').innerText()) === '工作模式'
+      && (await pvMenu.locator('[data-testid="pv-menu-item-0"]').innerText()).includes('子菜单项'), '第 2 级子菜单进入第 3 级（显示新增的「子菜单项」）');
+    await pvMenu.locator('[data-testid="pv-menu-back"]').click();
+    await page.waitForTimeout(150);
+    check((await pvMenu.locator('[data-testid="pv-menu-title"]').innerText()) === '运行控制', '返回按钮从第 3 级退回第 2 级');
+    // 进入 电机控制 → 启动电机E2E（call_c）
+    await pvMenu.locator('[data-testid="pv-menu-item-0"]').click();
+    await page.waitForTimeout(150);
+    check((await pvMenu.locator('[data-testid="pv-menu-title"]').innerText()) === '电机控制'
+      && (await pvMenu.locator('[data-testid="pv-menu-item-0"]').innerText()).includes('启动电机E2E'), '进入第 3 级「电机控制」，条目名称已更新');
+    await page.screenshot({ path: path.join(SHOT_DIR, 'e2e-12-v13-menu-preview.png') });
+    await pvMenu.locator('[data-testid="pv-menu-item-0"]').click();
+    await page.waitForTimeout(200);
+    await page.click('[data-testid="debug-tab-calls"]');
+    await page.waitForSelector('[data-testid="sim-calls"]');
+    check((await page.locator('[data-testid="sim-calls"]').innerText()).includes('Motor_Start'), '菜单叶子条目执行动作：记录 C 函数 Motor_Start 调用');
+    await page.click('[data-testid="debug-tab-log"]');
+    check((await page.locator('[data-testid="sim-log"]').innerText()).includes('启动电机E2E'), '事件日志记录菜单条目点击');
+    // 返回根层
+    await pvMenu.locator('[data-testid="pv-menu-back"]').click();
+    await page.waitForTimeout(150);
+    await pvMenu.locator('[data-testid="pv-menu-back"]').click();
+    await page.waitForTimeout(150);
+    check((await pvMenu.locator('[data-testid="pv-menu-title"]').innerText()) === 'E2E 主菜单', '逐级返回回到根层「E2E 主菜单」');
+
+    // 参数设置 → 目标温度（set_var var_3 = 42）
+    await pvMenu.locator('[data-testid="pv-menu-item-1"]').click();
+    await page.waitForTimeout(150);
+    check((await pvMenu.locator('[data-testid="pv-menu-title"]').innerText()) === '参数设置', '进入子菜单「参数设置」');
+    await pvMenu.locator('[data-testid="pv-menu-item-0"]').click();
+    await page.waitForTimeout(200);
+    await page.click('[data-testid="debug-tab-vars"]');
+    await page.waitForSelector('[data-testid="sim-vars"]');
+    const var3Val = await page.inputValue('[data-testid="sim-var-var_3"]');
+    check(var3Val === '42', '菜单 set_var 动作将 var_3 设为 42', `got "${var3Val}"`);
+    await pvMenu.locator('[data-testid="pv-menu-back"]').click();
+    await page.waitForTimeout(150);
+    check((await pvMenu.locator('[data-testid="pv-menu-title"]').innerText()) === 'E2E 主菜单', '从「参数设置」返回根层');
+
+    // 打开第 2 页（goto_page）
+    await pvMenu.locator('[data-testid="pv-menu-item-2"]').click();
+    await page.waitForTimeout(300);
+    check((await page.locator('[data-testid="preview-stage"]').getAttribute('data-page-name')) === '页面 2', '菜单 goto_page 动作切换预览到第 2 页');
+    check((await page.locator('[data-widget-type="menu"]').count()) === 0, '切换页面后菜单控件不再显示');
+    // 重置仿真：回到起始页且菜单回到根层
+    await page.click('[data-testid="sim-reset"]');
+    await page.waitForTimeout(300);
+    check((await page.locator('[data-testid="preview-stage"]').getAttribute('data-page-name')) === '主页面', '重置仿真回到起始页面');
+    const pvMenuReset = page.locator('[data-widget-type="menu"]');
+    check((await pvMenuReset.locator('[data-testid="pv-menu-title"]').innerText()) === 'E2E 主菜单'
+      && (await pvMenuReset.locator('[data-testid^="pv-menu-item-"]').count()) === 3, '重置后菜单回到根层（3 项）');
+    await page.click('[data-testid="sim-exit"]');
+    await page.waitForSelector('[data-testid="preview-overlay"]', { state: 'detached' });
+    await page.screenshot({ path: path.join(SHOT_DIR, 'e2e-12-v13-menu.png') });
+
     check(consoleErrors.length === 0, '浏览器控制台无错误', consoleErrors.join(' | ').slice(0, 300));
     check(pageErrors.length === 0, '页面无未捕获异常', pageErrors.join(' | ').slice(0, 300));
 

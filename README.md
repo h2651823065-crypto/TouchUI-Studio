@@ -1,10 +1,10 @@
-# TouchUI Studio 1.2.0
+# TouchUI Studio 1.3.0
 
-面向嵌入式触摸屏的**可视化 UI 设计与 LVGL 8.3 代码生成平台**：在 Windows 上像使用 Figma 一样拖拽设计界面，用**事件/动作列表**与**逻辑流程节点画布**编排交互，用 Flex/Grid 自动布局与设计令牌统一界面风格，配置 Modbus 点表与变量回放，像工业 HMI 一样模拟设备运行，并一键导出可在 **STM32 + LVGL 8.3.11** 上编译运行的完整 C 工程。1.1 提供**自带 API Key 的 AI 助手**；**1.2 起成为一体化集成工具**：新增**矢量图形控件与自定义图形编辑器（扩展中心）**、**串口调试助手（Web Serial + 内置回环 Modbus 从站）**、**3D 姿态 / 陀螺仪模拟（MPU6050 风格 9 通道，可映射到工程变量）**，界面参考嘉立创 EDA 的紧凑工具栏 + 卡片化风格重新整理，更简洁实用。
+面向嵌入式触摸屏的**可视化 UI 设计与 LVGL 8.3 代码生成平台**：在 Windows 上像使用 Figma 一样拖拽设计界面，用**事件/动作列表**与**逻辑流程节点画布**编排交互，用 Flex/Grid 自动布局与设计令牌统一界面风格，配置 Modbus 点表与变量回放，像工业 HMI 一样模拟设备运行，并一键导出可在 **STM32 + LVGL 8.3.11** 上编译运行的完整 C 工程。1.1 提供**自带 API Key 的 AI 助手**；**1.2 起成为一体化集成工具**：新增**矢量图形控件与自定义图形编辑器（扩展中心）**、**串口调试助手（Web Serial + 内置回环 Modbus 从站）**、**3D 姿态 / 陀螺仪模拟（MPU6050 风格 9 通道，可映射到工程变量）**，界面参考嘉立创 EDA 的紧凑工具栏 + 卡片化风格重新整理；**1.3 新增第 22 种控件「多级菜单 `menu`」**：树形菜单项（最多 6 级 / 64 项），根标题/返回栏，属性面板菜单树编辑器，设计画布/预览可交互，导出真实 LVGL 8.3 `lv_menu` 多级页面代码（`LV_USE_MENU 1`）。
 
 > 所有文件（工程、依赖、导出、用户数据、安装包）均位于 `D:\TouchUI Studio`。
 > 导出目标固定为 **LVGL 8.3.x（实测 8.3.11）**，不兼容 LVGL 9 API。
-> **1.2.0 已发布**：`main` 与 `develop` 均指向 `59679a0`，标签 `v1.2.0` 指向同一提交，GitHub Release 已上传 `TouchUI Studio-Setup-1.2.0.exe` 与 `TouchUI Studio-Portable-1.2.0.exe`；`v1.0.0`、`v1.1.0` 保留已发布版本且不再改动。
+> **发布状态**：`v1.2.0` 已发布，`main` 指向 `6501048`（1.2.0 收尾文档提交），标签 `v1.2.0` 指向 `59679a0`，GitHub Release 已上传 1.2.0 安装包；`v1.0.0`、`v1.1.0` 保留已发布版本且不再改动。**1.3.0 已在 `develop` 完成开发与验证，尚未合并 `main`、未打 `v1.3.0` 标签**（详见 [docs/版本管理与Git工作流.md](docs/版本管理与Git工作流.md)）。
 
 ![编辑器主界面](screenshots/e2e-01-editor.png)
 
@@ -25,9 +25,9 @@ npm run electron:build      # 构建 Windows 安装包与便携版到 release/
 ### 验证命令（真实执行，不是占位）
 
 ```bash
-npm run test              # Vitest 单元测试：8 个文件 113 项（runtime / geometry / projectIO / codegen / v11-core / v11-export / v12-core / v12-export）
-npm run verify:e2e        # Playwright + 本机 Chrome：172 项真实浏览器交互检查，并导出 exports/example-export.zip
-npm run verify:lvgl       # 真实 LVGL 8.3.11：示例 93 项 + 1.1 夹具 116 项 + 1.2 图形夹具 75 项（含像素级渲染校验）+ 3 个内置模板语法检查
+npm run test              # Vitest 单元测试：10 个文件 135 项（runtime / geometry / projectIO / codegen / v11-core / v11-export / v12-core / v12-export / v13-core / v13-export）
+npm run verify:e2e        # Playwright + 本机 Chrome：224 项真实浏览器交互检查，并导出 exports/example-export.zip
+npm run verify:lvgl       # 真实 LVGL 8.3.11：示例 93 项 + 1.1 夹具 116 项 + 1.2 图形夹具 75 项（含像素级渲染校验）+ 1.3 多级菜单夹具 91 项 + 3 个内置模板语法检查
 npm run verify:arm        # 用 arm-none-eabi-gcc 交叉编译真实 LVGL + 导出代码为 Cortex-M4 ELF 并检查符号/体积
 npm run verify:perf       # 1000 控件工程加载/全选/缩放/平移/预览/导出耗时实测
 npm run verify:electron   # 通过远程调试连接打包后的 release/win-unpacked/TouchUI Studio.exe 做 13 项检查
@@ -60,6 +60,7 @@ D:\TouchUI Studio
 │  │  ├─ shapes.ts         1.2 图形几何：10 种 ShapeKind、归一化顶点、旋转、自定义图形预设、凸性判断与耳切三角剖分
 │  │  ├─ serial.ts         1.2 串口调试核心：HEX/文本、CRC16、回环 Modbus RTU/TCP 从站、响应解码、帧缓冲切片、Web Serial 封装
 │  │  ├─ imu.ts            1.2 3D 姿态/陀螺仪：角度→重力与角速度、正弦摆动/匀速旋转步进、Canvas 2D 3D 场景绘制
+│  │  ├─ menu.ts           1.3 多级菜单：菜单项模型、默认菜单树、深度/数量上限（6 级 / 64 项）、增删改移动、层级解析、页面/变量引用清理
 │  │  ├─ projectIO.ts       zod 校验、JSON 读写、版本迁移、快照/最近工程
 │  │  ├─ exportProject.ts   导出流程编排与 ZIP 打包
 │  │  ├─ example.ts         内置「工业电机控制面板」示例（3 页面 / 98 控件 / 11 变量）
@@ -67,19 +68,27 @@ D:\TouchUI Studio
 │  │  └─ desktop.ts         Electron preload 桥类型
 │  └─ store\editorStore.ts  zustand 状态、撤销重做、自动保存、复制粘贴、对齐等
 ├─ electron\                Electron 主进程 main.cjs 与 preload.cjs
-├─ scripts\                 验证与工具脚本及 LVGL/ARM 测试入口（1.1 新增 lvgl_harness_v11.c，1.2 新增 lvgl_harness_v12.c）
+├─ scripts\                 验证与工具脚本及 LVGL/ARM 测试入口（1.1 lvgl_harness_v11.c，1.2 lvgl_harness_v12.c，1.3 lvgl_harness_v13.c 多级菜单运行时夹具）
 ├─ vendor\lvgl-8.3.11\      真实 LVGL 8.3.11 源码（仅用于验证编译）
 ├─ vendor\fonts\            Noto Sans SC 源字体（SIL OFL 1.1）
 ├─ public\fonts\            内置子集字体 TouchUI-Example-CN.otf（OFL）
-├─ exports\                 验证产物（example-export.zip、v11-export.zip、v12-export.zip、templates/*.zip、e2e/perf 结果、build-*）
+├─ exports\                 验证产物（example-export.zip、v11-export.zip、v12-export.zip、v13-export.zip、templates/*.zip、e2e/perf 结果、build-*）
 ├─ release\                 electron-builder 产物（安装包 / 便携版 / win-unpacked）
-├─ screenshots\             自动化验证截图
+├─ screenshots\             自动化验证截图（含 1.3 菜单树编辑器/预览截图 e2e-12-v13-menu*.png）
 ├─ userdata\electron\       Electron 用户数据（userData）
 ├─ docs\                    使用教程、架构说明、移植教程、测试报告、已知问题与路线图
 └─ dist\                    生产构建产物（Electron 加载）
 ```
 
-## 3. 已实现功能（1.2 真实可用）
+## 3. 已实现功能（1.3 真实可用）
+
+**多级菜单控件 `menu`（1.3 新增，第 22 种控件）**
+- **菜单树模型**：`MenuEntry { id, label, action, pageId?, variableId?, value?, functionName?, children? }`；含非空 `children` 的条目为子菜单节点（自动忽略动作），叶子条目可执行 `none`（无动作）/ `goto_page`（跳转页面）/ `go_back`（返回上一页）/ `set_var`（设变量）/ `call_c`（调用 C 函数）；上限 **6 级嵌套 / 64 个菜单项**，标题与单项文字上限 64 字符。
+- **属性面板菜单树编辑器**：根标题、根页面是否显示返回按钮；树形列表按层级缩进，可加顶级项/子项/同级项、改名、上移/下移、删除，并为叶子条目选择动作与目标（页面下拉、变量下拉 + 值输入、C 函数名输入）；新增子项时父项自动转为子菜单节点并清理其动作专属字段；删除页面/变量时自动清理菜单中的引用（工程校验对未解析的页面/变量/非法函数名报 error）。
+- **设计画布与 SVG 预览**：Konva 绘制标题栏、`<` 返回图标、条目、子菜单 `>` 箭头、分隔线与空菜单提示；属性修改实时刷新。
+- **运行预览交互**：预览按根标题/路径渲染当前层级，点击子菜单进入下一级、点击 `<` 返回上一级；根层返回按钮不弹栈（与 LVGL `lv_menu` 一致）；叶子条目执行动作（跳转页面、返回、设变量、调用 C 函数记录计数与日志）；预览「控件状态」显示菜单层级/项数摘要；重置仿真回到根层。
+- **导出 LVGL 8.3 `lv_menu`**：每级生成 `lv_menu_page_create(parent, "标题")`（空标题根页面传 `NULL` 隐藏标题），根对象 `lv_menu_set_mode_header(o, LV_MENU_HEADER_TOP_FIXED)`、`lv_menu_set_mode_root_back_btn(o, ENABLED|DISABLED)`（在 `lv_menu_set_page` 之前调用）、`lv_menu_set_page(o, rootVar)`；条目为 `lv_menu_cont_create(page)` + 标签 + 子菜单 `>` 箭头，子菜单通过 `lv_menu_set_load_page_event(o, cont, childVar)` 挂载下一页；叶子条目加 `LV_OBJ_FLAG_CLICKABLE` 并由 `ui_events_bind(cont, LV_EVENT_CLICKED, evId)` 复用 `ui_events.c` 执行动作（`call_c` 函数自动进入 `ui_user_weak.c` 弱符号桩）。字体子集自动收集标题/条目/`>` 与返回图标 `LV_SYMBOL_LEFT`（U+F053）；`lv_conf.example.h` 与导出 README 注明开启 `LV_USE_MENU 1` 与 `LV_USE_THEME_DEFAULT 1`。
+- **真实验证**：`exports/v13-export.zip` + `scripts/lvgl_harness_v13.c` 在真实 LVGL 8.3.11 宿主上运行 **91 项断言**（菜单对象与尺寸样式、根页面返回按钮、逐级进入/返回、标题与 `LV_SYMBOL_LEFT` 图标、叶子 `call_c`/`set_var` 计数与变量值、`goto_page` 页面跳转、`go_back` 返回、禁用根返回菜单、空标题隐藏、堆峰值），全部通过。
 
 **矢量图形与自定义图形（1.2 新增）**
 - **shape 图形控件（第 21 种控件）**：10 种图形种类 `rect` 矩形 / `roundRect` 圆角矩形 / `ellipse` 椭圆 / `triangle` 三角形 / `diamond` 菱形 / `star` 星形 / `hexagon` 六边形 / `arrow` 箭头 / `line` 直线（可多段折线）/ `polygon` 自定义多边形。属性面板可选择种类、设置旋转角（0~359°）、圆角半径、填充/边框色与透明度、直接编辑归一化顶点文本；画布上选中图形后可直接**拖拽顶点手柄**（旋转后的图形自动逆变换，拖动期间不写撤销历史，一次撤销回到拖动前）。
@@ -100,7 +109,7 @@ D:\TouchUI Studio
 - **边界**：仅用于界面仿真与调试，**不生成 IMU 硬件驱动代码**，也不读取真实传感器；实机请在 `ui_user.c` 中对接真实 MPU6050 / ICM 后写入同名变量。
 
 **设计器**
-- **21 种控件**：Label、Button、Image、Switch、Slider、Bar、Arc、LED、Value、Dropdown、Checkbox、Panel、Chart、Textarea、Keypad + 1.1 新增 **Table 表格、Calendar 日历、QRCode 二维码、Roller 滚轮、List 列表** + 1.2 新增 **Shape 矢量图形**。
+- **22 种控件**：Label、Button、Image、Switch、Slider、Bar、Arc、LED、Value、Dropdown、Checkbox、Panel、Chart、Textarea、Keypad + 1.1 新增 **Table 表格、Calendar 日历、QRCode 二维码、Roller 滚轮、List 列表** + 1.2 新增 **Shape 矢量图形** + 1.3 新增 **Menu 多级菜单**。
 - **自动布局（Flex / Grid）**：面板可设 Flex（行/列、主轴对齐、交叉轴对齐、间距、内边距）或 Grid（行列模板、间距、内边距）；子控件通过 `parentId` 归属，画布/仿真/导出共用布局引擎；导出为真实 `lv_obj_set_flex_flow` / `lv_obj_set_flex_align` / `lv_obj_set_grid_dsc_array` / `lv_obj_set_grid_cell`。
 - **设计令牌与主题**：11 个颜色令牌（page/panel/surface/text/muted/primary/success/warning/danger/border/track），内置深色工业 / 浅色车间 / 高对比度 3 套主题，可新建/重命名/删除/改色；控件颜色可直接选择 `@token`，导出时静态解析为十六进制并生成 `ui_theme.h`（含 `UI_THEME_NAME` 与 `UI_COLOR_*` 宏）。
 - 深色/浅色编辑器主题、面板宽度调整与显隐、自适应/缩放/平移画布、点阵网格、对齐吸附、智能参考线、框选与多选、拖拽添加控件、图层排序/锁定/隐藏/重命名、复制/粘贴/原地复制/删除、方向键微调、撤销/重做（60 步）、对齐/分布、屏幕预设（480×272 / 800×480 / 自定义 64–4096、横竖屏、RGB565）。
@@ -130,13 +139,13 @@ D:\TouchUI Studio
 - **API Key 仅保存在当前浏览器 localStorage（键名 `touchui.ai.v1`）**，不写入工程 JSON、快照或导出 ZIP；但可被访问该浏览器配置的人读取，共用电脑请用完点击「清除 Key」。AI 功能需要联网并依赖所选服务允许浏览器跨域（CORS）；模型输出质量取决于模型与提示词，校验不通过的工程不会被应用。
 
 **实时仿真器**
-- 运行时引擎驱动变量模拟（含 CSV/表达式）、事件/动作、**逻辑流程**、只读与双向绑定、**陀螺仪仿真映射**、页面导航历史；新控件可交互（表格/日历翻月选日/滚轮滚动/列表项选中/二维码显示、矢量图形 SVG 渲染）。
+- 运行时引擎驱动变量模拟（含 CSV/表达式）、事件/动作、**逻辑流程**、只读与双向绑定、**陀螺仪仿真映射**、页面导航历史；新控件可交互（表格/日历翻月选日/滚轮滚动/列表项选中/二维码显示、矢量图形 SVG 渲染、**1.3 多级菜单逐级进入/返回/执行动作**）。
 - 调试面板：事件日志、变量监控、控件状态、C 函数调用统计、**流程执行统计**、**通信连接与请求帧预览**、**姿态（3D 场景 + 九通道读数）**；暂停/继续、单步 0.1 s、重置、退出。
 - 说明：仿真器不执行 `ui_user.c`（只记录调用次数与日志），绘制是 DOM 近似而非 LVGL 逐像素一致。
 
 **导出 LVGL 8.3 C 工程**
 - 基础输出 `TouchUI/`：`ui.c/ui.h`、`ui_theme.h`、`ui_events.c/.h`、`ui_variables.c/.h`、`ui_user.c/.h`、`ui_user_weak.c`、`screens/screen_*.c`、`images/*.c`、`fonts/*.c`、`port/*`、`README.md`。
-- 按需输出：使用逻辑流程时生成 `ui_flows.c/.h`；使用 CSV/表达式变量时生成 `ui_replay.c/.h`；配置通信映射时生成 `ui_comm.c/.h`；按需 `#include` 已由 `ui.h` 自动处理。
+- 按需输出：使用逻辑流程时生成 `ui_flows.c/.h`；使用 CSV/表达式变量时生成 `ui_replay.c/.h`；配置通信映射时生成 `ui_comm.c/.h`；使用多级菜单时页面代码使用 `lv_menu`（需 `LV_USE_MENU 1`，1.3）；按需 `#include` 已由 `ui.h` 自动处理。
 - 导出弹窗统计、文件树、源码预览、校验警告；ZIP 可下载（浏览器）或经原生保存对话框保存（Electron）。
 - 1.1 实测：示例工程导出 **31 个文件**（ZIP ≈ 345 KB，含 `ui_theme.h`）；1.1 验证夹具导出 24 个文件；三个模板各导出 23~24 个文件且 `validateProject` 0 错误 0 警告。
 
@@ -144,7 +153,7 @@ D:\TouchUI Studio
 - 原生 Windows 应用，生产模式加载 `dist/index.html`；`contextIsolation=true`、`nodeIntegration=false`、`sandbox=true`、禁止新窗口与任意外部导航。
 - 原生菜单、原生打开/保存 `.touchui.json` 与导出 ZIP 对话框、单实例锁与命令行传入 JSON 打开、userData 位于 `D:\TouchUI Studio\userdata\electron`、导出默认目录 `D:\TouchUI Studio\exports`。
 - Web Serial：主进程为默认会话设置串口权限与 `select-serial-port` 选择框（1.2）。
-- 打包产物：`release\TouchUI Studio-Setup-1.2.0.exe`（NSIS 安装器）、`release\TouchUI Studio-Portable-1.2.0.exe`（便携版）、`release\win-unpacked\`（1.2 重新打包，1.1.0 安装包保留在 release 目录时以实际文件为准）。
+- 打包产物：`release\TouchUI Studio-Setup-1.3.0.exe`（82,538,228 B，NSIS 安装器）、`release\TouchUI Studio-Portable-1.3.0.exe`（82,310,135 B，便携版）、`release\win-unpacked\`（1.3.0 已重新打包，1.0/1.1/1.2 安装包保留在 release 目录不进入 Git；打包版应用版本 1.3.0 已通过 13 项主链路检查）。
 
 ## 4. 未实现 / 部分实现（如实列出）
 
@@ -160,7 +169,8 @@ D:\TouchUI Studio
 | 自动布局（Flex/Grid） | ✅ 已实现（1.1） | 面板 Flex/Grid、子控件归属、画布/仿真/导出统一布局；不支持 wrap 换行、Grid 跨行跨列编辑、嵌套滚动容器 |
 | 设计令牌 / 主题系统 | ⚠️ 部分实现 | 11 个**颜色**令牌 + 多主题 + `ui_theme.h`；字号/圆角/间距令牌未实现，导出不生成运行时主题切换函数 |
 | 通信协议抽象 | ⚠️ 部分实现 | Modbus RTU/TCP 帧编解码 + 点表 + 导出与仿真预览；不含硬件驱动与轮询调度，UART/CAN 仅占位 |
-| 更多控件库 | ⚠️ 部分实现 | 21 种控件（1.2 新增矢量图形 `shape`；另有 table/calendar/qrcode/roller/list）；无菜单、旋钮、组合仪表、LED 数码管等 |
+| 多级菜单控件 `menu` | ✅ 已实现（1.3） | 树形菜单项 N 级子菜单（上限 6 级 / 64 项）、根标题与根返回按钮、属性面板菜单树编辑、预览逐级交互、导出 `lv_menu`（`LV_USE_MENU 1`）；叶子动作仅 goto_page / go_back / set_var / call_c / none；无侧边栏/图标/勾选、不支持变量绑定与条目文本动态更新 |
+| 更多控件库 | ⚠️ 部分实现 | 22 种控件（1.3 新增多级菜单 `menu`；1.2 新增矢量图形 `shape`；另有 table/calendar/qrcode/roller/list）；无旋钮、组合仪表、LED 数码管、Tab/滚动容器等 |
 | LVGL 9.x 支持 | ❌ 未实现 | 仅面向 LVGL 8.3.x；9.x API 不兼容 |
 | SQLite 工程存储 | ❌ 未替代 | 使用 JSON 文件 + localStorage（自动保存/最近工程/快照） |
 | 16+ 变量类型 / 结构体 / 数组 | ❌ 未实现 | 仍为 int / float / bool / string 四种标量 |
@@ -174,6 +184,7 @@ D:\TouchUI Studio
 - LCD 控制器/总线（FSMC/SPI/RGB/DMA）与背光初始化、触摸芯片读取与坐标校准：`port/ui_display_port.h`、`port/ui_port_template.c` 中为带 TODO 的模板。
 - 1 ms 节拍 / FreeRTOS 集成、中断优先级、DMA 与 LVGL flush 同步。
 - **新控件实机效果**：table / calendar / qrcode / roller / list 的显示与触摸（需在 `lv_conf.h` 开启 `LV_USE_TABLE`、`LV_USE_CALENDAR`、`LV_USE_QRCODE`、`LV_USE_ROLLER`、`LV_USE_LIST`；`port/lv_conf.example.h` 已列出这些开关）。
+- **多级菜单实机效果（1.3）**：导出使用 LVGL 8.3 `lv_menu`，需在 `lv_conf.h` 开启 `LV_USE_MENU 1`，并建议保持 `LV_USE_THEME_DEFAULT 1`（或自行给菜单页面/条目设置样式）；标题/条目中文与返回图标（`LV_SYMBOL_LEFT`，U+F053）需要包含对应字形的字体（内置子集/导入字体）；`lv_menu_set_load_page_event` 内部会为每个子菜单项分配事件数据、页面/返回按钮也占对象，堆内存需求高于普通标签控件，请在实机用 `lv_mem_monitor()` 确认；返回按钮只在 `lv_menu_back_btn_is_root()` 判定非根层时弹栈（根层点击不返回上一页，与 LVGL 行为一致）。
 - **Flex/Grid 实机布局**：不同 `lv_conf.h`、字体与实际控件文字长度下子项位置可能与 PC 验证夹具不同，请在目标屏确认。
 - **通信与回放**：Modbus RTU/TCP 的串口/网口收发需在 BSP 中调用 `ui_comm_build_request()` / `ui_comm_parse_response()` / `ui_comm_apply_value()` 并组织轮询线程；UART/CAN 自定义协议需自行实现；CSV/表达式回放定时器（10 ms `ui_replay_t`、CSV 间隔）在低主频 MCU 上的定时精度需实测。
 - **逻辑流程**：定时器/延时节点在真实 LVGL 主循环中的触发精度、与触摸事件并发时的执行顺序。

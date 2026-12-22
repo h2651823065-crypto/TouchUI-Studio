@@ -2,6 +2,7 @@ import type { Asset, Flow, Project, Widget, WidgetEvent, WidgetType } from '../.
 import { screenDims } from '../defaults';
 import { computePageLayout } from '../layout';
 import { resolveProjectColors } from '../theme';
+import { flattenMenuEntries, hasMenuChildren, menuEntryAction } from '../menu';
 import { sanitizeIdent, uniqueIdent } from './util';
 
 export interface PageGen {
@@ -68,6 +69,8 @@ export interface GenContext {
   fontByKey: Map<string, FontUse>;
   imageSymbols: Map<string, string>;
   eventIds: Map<string, number>; // `${widgetId}:${eventId}` -> numeric id
+  /** 菜单动作条目事件：`${widgetId}:${entryId}` -> numeric id（在 ui_events.c 中复用动作分发） */
+  menuEventIds: Map<string, number>;
   pageById: Map<string, PageGen>;
   fontAssetKey(assetId: string): string;
   /** 自动布局子控件 -> 所属布局容器 */
@@ -82,7 +85,7 @@ export interface GenContext {
   flowById: Map<string, FlowGen>;
 }
 
-export const TEXT_WIDGET_TYPES: WidgetType[] = ['label', 'button', 'value', 'dropdown', 'checkbox', 'textarea', 'keypad', 'table', 'calendar', 'roller', 'list'];
+export const TEXT_WIDGET_TYPES: WidgetType[] = ['label', 'button', 'value', 'dropdown', 'checkbox', 'textarea', 'keypad', 'table', 'calendar', 'roller', 'list', 'menu'];
 
 export function widgetUsesFont(w: Widget): boolean {
   if (w.type === 'arc') return !!w.showValue;
@@ -239,8 +242,19 @@ export function buildContext(sourceProject: Project): GenContext {
     flowEventBindings.set(wid, list);
   }
 
+  // 菜单叶子动作条目：复用 ui_events.c 的动作分发（每个动作条目分配一个事件 id）
+  const menuEventIds = new Map<string, number>();
+  for (const wg of widgets) {
+    if (wg.widget.type !== 'menu') continue;
+    for (const fe of flattenMenuEntries(wg.widget.menuEntries ?? [])) {
+      if (hasMenuChildren(fe.entry)) continue;
+      if (!menuEntryAction(fe.entry)) continue;
+      menuEventIds.set(`${wg.widget.id}:${fe.entry.id}`, ++evtSeq);
+    }
+  }
+
   return {
-    project, width: dims.width, height: dims.height, pages, widgets, widgetById, vars, varById, fonts, fontByKey, imageSymbols, eventIds, pageById,
+    project, width: dims.width, height: dims.height, pages, widgets, widgetById, vars, varById, fonts, fontByKey, imageSymbols, eventIds, menuEventIds, pageById,
     fontAssetKey(assetId: string) { return sanitizeIdent(assetId, 'font'); },
     layoutParent, flows, flowStartByTrigger, flowEventBindings, flowById,
   };
@@ -259,6 +273,15 @@ export function collectFontChars(project: Project, assetId: string): string[] {
       for (const opt of w.options ?? []) for (const c of opt) chars.add(c);
       if (w.tableData) for (const row of w.tableData) for (const cell of row ?? []) for (const c of cell ?? '') chars.add(c);
       if (w.type === 'keypad') for (const key of ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '退格']) for (const c of key) chars.add(c);
+      if (w.type === 'menu') {
+        if (w.menuTitle) for (const c of w.menuTitle) chars.add(c);
+        for (const fe of flattenMenuEntries(w.menuEntries ?? [])) {
+          for (const c of fe.entry.label ?? '') chars.add(c);
+          if (hasMenuChildren(fe.entry)) chars.add('>');
+        }
+        // LVGL lv_menu 顶部返回按钮的图标使用 LV_SYMBOL_LEFT（U+F053），自定义字体需包含该字形
+        chars.add('\uF053');
+      }
     }
   }
   // 动态字符串变量与单位可能被绑定到该字体的控件显示
@@ -314,7 +337,10 @@ export function defaultFontWarnings(project: Project): string[] {
     for (const w of p.widgets) {
       if (w.fontFamily !== 'default' || !widgetUsesFont(w)) continue;
       const tableText = (w.tableData ?? []).flat().map((c) => c ?? '').join('');
-      const texts = [w.text, w.placeholder, ...(w.options ?? []), tableText].join('');
+      const menuText = w.type === 'menu'
+        ? [w.menuTitle ?? '', ...flattenMenuEntries(w.menuEntries ?? []).map((fe) => fe.entry.label ?? '')].join('')
+        : '';
+      const texts = [w.text, w.placeholder, ...(w.options ?? []), tableText, menuText].join('');
       if (/[^\x00-\x7F]/.test(texts) || (w.type === 'keypad')) {
         count++;
         if (count <= 2) warnings.push(`「${p.name} / ${w.name}」使用内置默认字体显示中文/符号；LVGL 内置 Montserrat 字体不含中文字形，请导入中文字体并在属性中选择。`);

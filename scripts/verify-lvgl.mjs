@@ -102,6 +102,7 @@ const LV_CONF = `/* 仅用于 PC 端验证编译的 lv_conf.h（由 scripts/veri
 #define LV_USE_CALENDAR_HEADER_DROPDOWN 1
 #define LV_USE_LIST 1
 #define LV_USE_QRCODE 1
+#define LV_USE_MENU 1
 
 #define LV_USE_THEME_DEFAULT 1
 #define LV_THEME_DEFAULT_DARK 1
@@ -161,7 +162,7 @@ async function compilePool(jobs, concurrency) {
 async function ensureLvglLibrary() {
   fs.mkdirSync(BUILD_DIR, { recursive: true });
   fs.writeFileSync(path.join(BUILD_DIR, 'lv_conf.h'), LV_CONF);
-  const hash = crypto.createHash('sha1').update(LV_CONF).update('v4').digest('hex');
+  const hash = crypto.createHash('sha1').update(LV_CONF).update('v5').digest('hex');
   const hashFile = path.join(BUILD_DIR, '.lvconf.sha1');
   if (fs.existsSync(LIB_PATH) && fs.existsSync(hashFile) && fs.readFileSync(hashFile, 'utf8') === hash) {
     console.log('[1/4] 复用已编译的 LVGL 8.3.11 静态库（liblvgl_host.a）');

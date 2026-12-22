@@ -1,4 +1,5 @@
 import type { Asset, Page, Project, ScreenConfig, ThemeDef, UserCode, Widget, WidgetType, UiVariable, WidgetEvent, Action } from '../types';
+import { defaultMenuEntries } from './menu';
 
 export const PALETTE = {
   pageBg: '#0b1322',
@@ -59,6 +60,7 @@ export const CONTROL_META: Record<WidgetType, { label: string; group: '基础' |
   roller: { label: '滚轮选择 Roller', group: '高级', desc: 'LVGL lv_roller 滚轮选项' },
   list: { label: '列表 List', group: '高级', desc: 'LVGL lv_list 可滚动按钮列表' },
   shape: { label: '图形 Shape', group: '图形', desc: '矢量图形：矩形/圆角/椭圆/三角/菱形/星形/六边形/箭头/直线/自定义多边形' },
+  menu: { label: '菜单 Menu', group: '高级', desc: 'LVGL lv_menu 多级菜单树：标题栏、返回按钮、N 级子菜单与条目动作' },
 };
 
 export const DEFAULT_THEMES: ThemeDef[] = [
@@ -245,6 +247,12 @@ export function createWidget(type: WidgetType, x: number, y: number, existing: W
         ...base, name: `图形 ${counts + 1}`, w: 120, h: 120,
         shapeKind: 'star', shapeRotation: 0,
         bgColor: PALETTE.accent, bgOpacity: 100, borderColor: '#ffffff', borderWidth: 2, radius: 0,
+      };
+    case 'menu':
+      return {
+        ...base, name: `菜单 ${counts + 1}`, w: 260, h: 300,
+        bgColor: '#0f1a2b', borderWidth: 1, borderColor: PALETTE.border, radius: 10, textColor: PALETTE.text, fontSize: 15,
+        menuTitle: '主菜单', menuRootBack: false, menuEntries: defaultMenuEntries(),
       };
     default:
       return base;

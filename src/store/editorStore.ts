@@ -18,6 +18,7 @@ import { createExampleProject } from '../core/example';
 import { snapValue } from '../core/geometry';
 import { effectiveRects } from '../core/layout';
 import { createFlow, createFlowNode } from '../core/flows';
+import { clearMenuPageRefs, clearMenuVarRefs } from '../core/menu';
 import { makeTheme } from '../core/theme';
 import { clamp01 } from '../core/shapes';
 
@@ -479,6 +480,7 @@ export const useEditor = create<EditorState>()((set, get) => {
         for (const p of d.pages) {
           for (const w of p.widgets) {
             for (const ev of w.events) ev.actions = ev.actions.filter((a) => !(a.type === 'goto_page' && a.pageId === id));
+            if (w.type === 'menu' && w.menuEntries) w.menuEntries = clearMenuPageRefs(w.menuEntries, id);
           }
         }
         const widgetIds = new Set(d.pages.flatMap((p) => p.widgets.map((w) => w.id)));
@@ -737,6 +739,7 @@ export const useEditor = create<EditorState>()((set, get) => {
         for (const p of d.pages) for (const w of p.widgets) {
           if (w.binding?.variableId === id) w.binding = null;
           for (const ev of w.events) ev.actions = ev.actions.filter((a) => !((a.type === 'set_var' || a.type === 'add_var') && a.variableId === id));
+          if (w.type === 'menu' && w.menuEntries) w.menuEntries = clearMenuVarRefs(w.menuEntries, id);
         }
         for (const flow of d.flows ?? []) {
           for (const node of flow.nodes) if (node.config.variableId === id) node.config.variableId = '';

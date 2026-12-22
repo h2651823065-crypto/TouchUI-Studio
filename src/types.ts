@@ -19,7 +19,28 @@ export type WidgetType =
   | 'qrcode'
   | 'roller'
   | 'list'
-  | 'shape';
+  | 'shape'
+  | 'menu';
+
+/** 多级菜单条目（menu 控件）：有 children 时点击进入子菜单，否则执行 action 指定的动作 */
+export type MenuEntryAction = 'none' | 'goto_page' | 'go_back' | 'set_var' | 'call_c';
+
+export interface MenuEntry {
+  id: string;
+  label: string;
+  /** 叶子条目的点击动作；含子项的条目忽略此字段（固定为子菜单） */
+  action?: MenuEntryAction;
+  /** action = goto_page 时的目标页面 id */
+  pageId?: string;
+  /** action = set_var 时的目标变量 id */
+  variableId?: string;
+  /** action = set_var 时写入的值（按变量类型解析） */
+  value?: string;
+  /** action = call_c 时的用户 C 函数名（void func(void)） */
+  functionName?: string;
+  /** 子菜单条目（支持多级嵌套） */
+  children?: MenuEntry[];
+}
 
 /** 矢量图形种类（shape 控件）：rect/roundRect 用 LVGL 对象样式绘制，其余用真实多边形/线条绘制事件生成 */
 export type ShapeKind = 'rect' | 'roundRect' | 'ellipse' | 'triangle' | 'diamond' | 'star' | 'hexagon' | 'arrow' | 'line' | 'polygon';
@@ -281,6 +302,12 @@ export interface Widget {
   shapePoints?: [number, number][];
   /** 图形旋转角度（0..359，对 rect/roundRect 不生效） */
   shapeRotation?: number;
+  /** 多级菜单（menu）：根页面标题（空字符串表示不显示标题） */
+  menuTitle?: string;
+  /** 多级菜单（menu）：根层级的菜单树（子项通过 children 递归嵌套） */
+  menuEntries?: MenuEntry[];
+  /** 多级菜单（menu）：根页面是否显示返回按钮（LVGL: LV_MENU_ROOT_BACK_BTN_ENABLED） */
+  menuRootBack?: boolean;
 }
 
 export interface Page {

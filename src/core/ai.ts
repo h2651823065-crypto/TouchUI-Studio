@@ -223,6 +223,7 @@ Widget type 及专属字段：
 - table: rows, cols, tableData: string[][]（行优先）
 - calendar: selectedDate "YYYY-MM-DD", color
 - qrcode: text, bgColor "#ffffff", textColor "#0f172a"
+- menu: menuTitle(根页面标题), menuRootBack(bool，根页面是否显示返回按钮), menuEntries: [{ id(唯一), label, action: "none"|"goto_page"|"go_back"|"set_var"|"call_c", pageId?, variableId?, value?, functionName?, children?: MenuEntry[] }]（多级菜单，含非空 children 的条目为子菜单节点并自动忽略 action；叶子条目执行 action；最多 6 级 / 64 项）
 事件 Action：{type:"goto_page", pageId} | {type:"go_back"} | {type:"set_text", targetId, text} | {type:"set_color", targetId, colorProp:"bg"|"text"|"border"|"color", color} | {type:"set_visible", targetId, visible} | {type:"set_var", variableId, value} | {type:"add_var", variableId, delta} | {type:"call_c", functionName}
 流程节点 config（按 type）：
 - trigger: { widgetId, trigger }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties } from 'react';
+import type { CSSProperties, MouseEvent as ReactMouseEvent } from 'react';
 import {
   X, Play, Pause, StepForward, RotateCcw, Eraser, List, Braces, Layers, Terminal, MonitorPlay, Info, Workflow, Cable, Rotate3d,
 } from 'lucide-react';
@@ -9,8 +9,10 @@ import { screenDims, CONTROL_META } from '../core/defaults';
 import {
   initRuntime, tickRuntime, effectiveWidget, applyWidgetInput, fireEvent, keypadPress,
   setVariable, variableDisplayValue, formatWithUnit, formatNumberValue, currentImuReading,
+  activateMenuItem, menuNavigateBack,
   type RuntimeState,
 } from '../core/runtime';
+import { hasMenuChildren, menuEntryAction, menuEntryCount, resolveMenuLevel } from '../core/menu';
 import { fontCssFamily } from '../core/assets';
 import { computePageLayout } from '../core/layout';
 import { resolveProjectColors, isTokenRef } from '../core/theme';
@@ -73,7 +75,7 @@ function effectiveText(eff: Widget): string {
   return '';
 }
 
-function widgetStateSummary(eff: Widget): string {
+function widgetStateSummary(eff: Widget, runtime?: RuntimeState): string {
   const parts: string[] = [];
   if (!eff.visible) parts.push('已隐藏');
   const t = eff.type as WidgetType;
@@ -87,6 +89,10 @@ function widgetStateSummary(eff: Widget): string {
   else if (t === 'shape') parts.push(`图形 ${eff.shapeKind ?? 'star'}`);
   else if (t === 'chart') parts.push('实时曲线');
   else if (t === 'textarea') parts.push(`text="${(eff.text ?? '').slice(0, 24)}"`);
+  else if (t === 'menu') {
+    const level = resolveMenuLevel(eff.menuEntries ?? [], eff.menuTitle ?? '', runtime?.menuPaths[eff.id] ?? []);
+    parts.push(`菜单「${level.title || '根'}」· 第 ${level.path.length + 1} 级 · 本层 ${level.items.length} 项 / 共 ${menuEntryCount(eff.menuEntries)} 项`);
+  }
   else if (t === 'image' || t === 'panel' || t === 'keypad') parts.push(eff.name);
   else parts.push(`text="${(eff.text ?? '').replace(/\n/g, ' ').slice(0, 28)}"`);
   return parts.join(' · ') || '-';
@@ -933,6 +939,80 @@ function RuntimeWidget({ project, runtime, widget, onChanged }: {
     );
   }
 
+  /* ---------- 多级菜单 ---------- */
+  if (eff.type === 'menu') {
+    const level = resolveMenuLevel(eff.menuEntries ?? [], eff.menuTitle ?? '', runtime.menuPaths[widget.id] ?? []);
+    const showBack = level.ancestors.length > 0 || !!eff.menuRootBack;
+    const headerH = Math.max(34, Math.round(eff.fontSize * 2.3));
+    const rowH = Math.max(28, Math.round(eff.fontSize * 2.1));
+    const onBack = (e: ReactMouseEvent) => {
+      e.stopPropagation();
+      if (locked) return;
+      menuNavigateBack(project, runtime, widget.id);
+      onChanged();
+    };
+    const onItem = (i: number) => {
+      if (locked) return;
+      activateMenuItem(project, runtime, widget.id, i);
+      onChanged();
+    };
+    return (
+      <div
+        {...common}
+        className={`pv-widget pv-menu ${locked ? 'disabled' : ''}`}
+        style={{ ...boxOf(eff), ...textFont, overflow: 'hidden', display: 'flex', flexDirection: 'column', pointerEvents: 'auto' }}
+      >
+        <div className="pv-menu-header" data-testid="pv-menu-header" style={{ height: headerH, minHeight: headerH, borderBottom: `1px solid ${withAlpha(eff.borderColor, 60)}` }}>
+          {showBack && (
+            <button
+              type="button"
+              className="pv-menu-back"
+              data-testid="pv-menu-back"
+              onClick={onBack}
+              title={level.ancestors.length > 0 ? '返回上一级' : '已在根页面（LVGL 根返回按钮不弹出页面）'}
+              style={{ width: headerH, height: headerH, color: eff.textColor, fontSize: Math.round(eff.fontSize * 1.35) }}
+            >
+              &lt;
+            </button>
+          )}
+          <span className="pv-menu-title" data-testid="pv-menu-title" style={{ fontSize: eff.fontSize, color: eff.textColor }}>
+            {level.title}
+          </span>
+        </div>
+        <div className="pv-menu-list" data-testid="pv-menu-list">
+          {level.items.length === 0 && (
+            <div className="pv-menu-empty" data-testid="pv-menu-empty" style={{ color: withAlpha(eff.textColor, 55), fontSize: eff.fontSize }}>
+              菜单为空
+            </div>
+          )}
+          {level.items.map((entry, i) => {
+            const children = hasMenuChildren(entry);
+            const clickable = children || !!menuEntryAction(entry);
+            return (
+              <button
+                key={entry.id}
+                type="button"
+                className={`pv-menu-item ${children ? 'has-children' : ''} ${clickable ? '' : 'passive'}`}
+                data-testid={`pv-menu-item-${i}`}
+                data-entry-id={entry.id}
+                data-menu-depth={level.path.length + 1}
+                onClick={(e) => { e.stopPropagation(); onItem(i); }}
+                style={{
+                  height: rowH, minHeight: rowH, fontSize: eff.fontSize, color: eff.textColor,
+                  borderBottom: `1px solid ${withAlpha(eff.borderColor, 35)}`,
+                  cursor: locked ? 'default' : 'pointer',
+                }}
+              >
+                <span className="pv-menu-item-label">{entry.label || '（空）'}</span>
+                {children && <span className="pv-menu-arrow" aria-hidden="true">&gt;</span>}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
   return null;
 }
 function LogPanel({ runtime }: { runtime: RuntimeState }) {
@@ -1105,7 +1185,7 @@ function WidgetsPanel({ project, runtime }: { project: Project; runtime: Runtime
               <span className="vname" style={{ width: 76 }} title={`${w.name}（${CONTROL_META[w.type].label}）`}>{w.name}</span>
               <span className="vtype" style={{ width: 52 }}>{w.type}</span>
               <span className="vval" style={{ fontSize: 10.5, color: '#94a3b8', fontFamily: 'Consolas, monospace' }}>
-                {widgetStateSummary(eff)}
+                {widgetStateSummary(eff, runtime)}
                 {boundVar ? ` · ↔ ${boundVar.name}` : ''}
               </span>
             </div>

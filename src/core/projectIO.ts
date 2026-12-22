@@ -6,13 +6,16 @@ import { validateFlows } from './flows';
 import { tryParseExpr } from './expr';
 import { isRotatableShape, sanitizeCustomShape, SHAPE_KINDS } from './shapes';
 import { IMU_CHANNELS, sanitizeImuSim } from './imu';
+import {
+  flattenMenuEntries, hasMenuChildren, MAX_MENU_DEPTH, MAX_MENU_ENTRIES, menuEntryCount, menuMaxDepth, sanitizeMenuEntries,
+} from './menu';
 
 export const PROJECT_FILE_EXT = '.touchui.json';
 export const AUTOSAVE_KEY = 'touchui.autosave.v1';
 export const SNAPSHOTS_KEY = 'touchui.snapshots.v1';
 export const RECENT_KEY = 'touchui.recent.v1';
 
-const WIDGET_TYPES: WidgetType[] = ['label', 'button', 'image', 'switch', 'slider', 'bar', 'arc', 'led', 'value', 'dropdown', 'checkbox', 'panel', 'chart', 'textarea', 'keypad', 'table', 'calendar', 'qrcode', 'roller', 'list', 'shape'];
+const WIDGET_TYPES: WidgetType[] = ['label', 'button', 'image', 'switch', 'slider', 'bar', 'arc', 'led', 'value', 'dropdown', 'checkbox', 'panel', 'chart', 'textarea', 'keypad', 'table', 'calendar', 'qrcode', 'roller', 'list', 'shape', 'menu'];
 const FLOW_NODE_TYPES = ['trigger', 'timer', 'condition', 'set_var', 'set_text', 'goto_page', 'call_c', 'log', 'delay'] as const;
 
 const ActionSchema = z.discriminatedUnion('type', [
@@ -279,6 +282,35 @@ export function validateProject(project: Project): ValidationIssue[] {
         }
         if (Math.abs(w.shapeRotation ?? 0) > 360) issues.push({ level: 'warning', message: `${where} 的旋转角度建议在 0~360 之间` });
       }
+      if (w.type === 'menu') {
+        const entries = w.menuEntries ?? [];
+        const total = menuEntryCount(entries);
+        if (total === 0) {
+          issues.push({ level: 'warning', message: `${where} 的菜单没有任何条目` });
+        } else if (total > MAX_MENU_ENTRIES) {
+          issues.push({ level: 'warning', message: `${where} 的菜单条目过多（共 ${total} 项），导出时只保留前 ${MAX_MENU_ENTRIES} 项` });
+        }
+        const depth = menuMaxDepth(entries);
+        if (depth > MAX_MENU_DEPTH) {
+          issues.push({ level: 'warning', message: `${where} 的菜单嵌套过深（${depth} 级），导出时只保留前 ${MAX_MENU_DEPTH} 级` });
+        }
+        for (const fe of flattenMenuEntries(entries)) {
+          const entry = fe.entry;
+          const label = entry.label.trim() || '（未命名）';
+          const at = `${where} 的菜单项「${label}」`;
+          if (!entry.label.trim()) issues.push({ level: 'warning', message: `${at} 缺少名称` });
+          if (hasMenuChildren(entry)) continue;
+          if (entry.action === 'goto_page' && (!entry.pageId || !pageIds.has(entry.pageId))) {
+            issues.push({ level: 'error', message: `${at} 跳转到不存在的页面` });
+          }
+          if (entry.action === 'set_var' && (!entry.variableId || !varIds.has(entry.variableId))) {
+            issues.push({ level: 'error', message: `${at} 引用不存在的变量` });
+          }
+          if (entry.action === 'call_c' && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(entry.functionName ?? '')) {
+            issues.push({ level: 'error', message: `${at} 的 C 函数名非法：${entry.functionName ?? ''}` });
+          }
+        }
+      }
       let cur = w.parentId ?? null;
       let guard = 0;
       const seen = new Set<string>([w.id]);
@@ -334,7 +366,15 @@ export function normalizeProject(raw: unknown): { project: Project; warnings: st
   if (anyRaw.schemaVersion !== 1) warnings.push('工程文件缺少 schemaVersion=1，已按当前版本迁移补全。');
   const pages = parsed.pages.map((p) => ({
     id: p.id, name: p.name, background: p.background,
-    widgets: p.widgets.map((w) => ({ ...WIDGET_DEFAULTS, ...w } as Widget)),
+    widgets: p.widgets.map((w) => {
+      const norm = { ...WIDGET_DEFAULTS, ...w } as Widget;
+      if (norm.type === 'menu') {
+        norm.menuTitle = typeof norm.menuTitle === 'string' ? norm.menuTitle : '';
+        norm.menuRootBack = !!norm.menuRootBack;
+        norm.menuEntries = sanitizeMenuEntries(norm.menuEntries);
+      }
+      return norm;
+    }),
   }));
   const startPageId = parsed.startPageId && pages.some((p) => p.id === parsed.startPageId) ? parsed.startPageId : pages[0].id;
   if (parsed.startPageId && startPageId !== parsed.startPageId) warnings.push('起始页面不存在，已改为第一个页面。');
