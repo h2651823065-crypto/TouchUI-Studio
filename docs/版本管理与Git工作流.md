@@ -6,8 +6,8 @@
 - `v1.0.0`：附注标签（annotated tag），指向首个稳定版；标签一旦推送不应移动或删除。
 - `develop`：日常开发集成分支。优化与新功能先进入 `develop`，稳定后再合并到 `main` 并打新标签（`v1.1.0`、`v2.0.0` 等）。
 
-> **当前状态（2026-12-22）**：`v1.2.0` 已发布，`main` 指向 `6501048`（1.2.0 收尾文档提交），标签 `v1.2.0` 指向 `59679a0`，GitHub Release `v1.2.0`（Latest）已上传 `TouchUI Studio-Setup-1.2.0.exe`（82,528,180 B，SHA-256 `3165cc17…8f1c10`）与 `TouchUI Studio-Portable-1.2.0.exe`（82,300,090 B，SHA-256 `738775a7…a954e`），发布说明存 `exports\release-notes-v1.2.0.md`（被 `.gitignore` 忽略）。`v1.1.0`（`a5c5ef0`）与 `v1.0.0`（`feeb349`）保持不变。
-> **1.3.0 状态（develop 分支，待验收发布）**：`develop` 已完成 1.3.0 开发与验证（第 22 种控件多级菜单 `menu` / `lv_menu` 导出 / `LV_USE_MENU 1` 等），版本号已同步为 `1.3.0`；**尚未合并 `main`、未打 `v1.3.0` 标签、未发 GitHub Release**。`release\` 下已生成 `TouchUI Studio-Setup-1.3.0.exe`（82,538,228 B，SHA-256 `c7834902…3b79`）与 `TouchUI Studio-Portable-1.3.0.exe`（82,310,135 B，SHA-256 `32c5f5fb…e361`），完成 `npm run verify:electron` 13 项。验收发布时按第 2 节流程将 `develop` 合入 `main`、打 `v1.3.0` 标签并上传 Release；后续 1.4 / 2.0 开发请重新从 `develop` 拉功能分支。
+> **当前状态（2026-12-22）**：`v1.3.0` 已发布，`main` 指向 1.3.0 收尾文档提交（功能提交 `687c323`），标签 `v1.3.0` 指向 `687c323`，GitHub Release `v1.3.0`（Latest）已上传 `TouchUI Studio-Setup-1.3.0.exe`（82,538,228 B，SHA-256 `c7834902…af3b79`）与 `TouchUI Studio-Portable-1.3.0.exe`（82,310,135 B，SHA-256 `32c5f5fb…99e361`），发布说明存 `exports\release-notes-v1.3.0.md`（被 `.gitignore` 忽略）。`v1.2.0`（`59679a0`，收尾文档 `6501048`）、`v1.1.0`（`a5c5ef0`）与 `v1.0.0`（`feeb349`）保持不变。后续 1.4 / 2.0 开发请重新从 `develop` 拉功能分支。
+> **1.3.0 已发布**：`develop` 与 `main` 同为 1.3.0 提交（第 22 种控件多级菜单 `menu` / `lv_menu` 导出 / `LV_USE_MENU 1`）；GitHub Release：https://github.com/h2651823065-crypto/TouchUI-Studio/releases/tag/v1.3.0 。
 
 ## 1. 日常开发（新功能 / 优化）
 
@@ -31,19 +31,19 @@ git branch -d feature/auto-layout
 ## 2. 发布新版本
 
 ```bash
-# 在 develop 上确认全部验证通过（1.2.0 对应 npm run verify:all 全绿 + electron:build 已生成 1.2.0 安装包）
+# 在 develop 上确认全部验证通过（1.3.0 对应 npm run verify:all 分项全绿 + electron:build 已生成 1.3.0 安装包）
 git switch main
 git merge --ff-only develop                # main 只做快进合并（或通过 PR 合并）
-git tag -a v1.2.0 -m "TouchUI Studio 1.2.0"
+git tag -a v1.3.0 -m "TouchUI Studio 1.3.0"
 git push origin main develop
-git push origin v1.2.0
+git push origin v1.3.0
 ```
 
-- `v1.0.0`、`v1.1.0` 标签保持在原提交不动。
-- 1.2.0 已在 GitHub 创建 Release `v1.2.0`（Latest），附件为 `TouchUI Studio-Setup-1.2.0.exe` 与 `TouchUI Studio-Portable-1.2.0.exe`（gh 上传后文件名空格替换为点，如 `TouchUI.Studio-Setup-1.2.0.exe`）；发布说明见 `exports\release-notes-v1.2.0.md`（该目录在 `.gitignore` 中，不进入仓库）。后续版本沿用相同流程，把标签、说明与安装包替换为新版本即可。
-- 1.2.0 的验证口径：`npm run typecheck`、`npm run test`（8 文件 113 项）、`npm run verify:e2e`（172 项）、`npm run verify:lvgl`（示例 93 + 1.1 夹具 116 + 1.2 图形夹具 75 + 3 模板语法检查，共 6 步）、`npm run verify:arm`、`npm run verify:electron`（13 项，需先 `npm run electron:build` 生成 1.2.0 产物）。`docs/测试报告.md` 第 13 节有 1.2.0 本轮实测数据。
-- **1.3.0 验证口径（develop）**：`npm run typecheck`、`npm run test`（10 文件 135 项，新增 `v13-core` 16 项与 `v13-export` 6 项）、`npm run verify:e2e`（224 项，新增第 12 段菜单链路）、`npm run verify:lvgl`（示例 93/0 + 1.1 116/0 + 1.2 75/0 + **1.3 多级菜单夹具 91/0** + 3 模板语法检查，共 7 步）、`npm run verify:arm`、`npm run electron:build`（生成 1.3.0 安装包/便携版）与 `npm run verify:electron`（13 项，应用版本 1.3.0）。`docs/测试报告.md` 第 14 节有 1.3.0 实测数据。
-- 1.3.0 发布时按第 2 节把 `v1.2.0` 替换为 `v1.3.0`（标签、说明与安装包文件名），并重新在合并后的 `main` 上打包生成附件（打包体积受时间戳影响可能相差几十字节，以实际文件哈希为准）。
+- `v1.0.0`、`v1.1.0`、`v1.2.0` 标签保持在原提交不动。
+- 1.3.0 已在 GitHub 创建 Release `v1.3.0`（Latest），附件为 `TouchUI Studio-Setup-1.3.0.exe`（82,538,228 B）与 `TouchUI Studio-Portable-1.3.0.exe`（82,310,135 B）（gh 上传后文件名空格替换为点，如 `TouchUI.Studio-Setup-1.3.0.exe`）；发布说明见 `exports\release-notes-v1.3.0.md`（该目录在 `.gitignore` 中，不进入仓库）。后续版本沿用相同流程，把标签、说明与安装包替换为新版本即可。
+- 1.2.0 Release `v1.2.0`：附件 `TouchUI Studio-Setup-1.2.0.exe`（82,528,180 B，SHA-256 `3165cc17…8f1c10`）与 `TouchUI Studio-Portable-1.2.0.exe`（82,300,090 B，SHA-256 `738775a7…a954e`），发布说明存 `exports\release-notes-v1.2.0.md`。其验证口径：`npm run typecheck`、`npm run test`（8 文件 113 项）、`npm run verify:e2e`（172 项）、`npm run verify:lvgl`（示例 93 + 1.1 夹具 116 + 1.2 图形夹具 75 + 3 模板语法检查，共 6 步）、`npm run verify:arm`、`npm run verify:electron`（13 项，需先 `npm run electron:build` 生成 1.2.0 产物）。`docs/测试报告.md` 第 13 节有 1.2.0 实测数据。
+- **1.3.0 验证口径**：`npm run typecheck`、`npm run test`（10 文件 135 项，新增 `v13-core` 16 项与 `v13-export` 6 项）、`npm run verify:e2e`（224 项，新增第 12 段菜单链路）、`npm run verify:lvgl`（示例 93/0 + 1.1 116/0 + 1.2 75/0 + **1.3 多级菜单夹具 91/0** + 3 模板语法检查，共 7 步）、`npm run verify:arm`、`npm run electron:build`（生成 1.3.0 安装包/便携版）与 `npm run verify:electron`（13 项，应用版本 1.3.0）。`docs/测试报告.md` 第 14 节有 1.3.0 实测数据。
+- 下一版本（1.4 / 2.0）发布时按第 2 节把 `v1.3.0` 替换为新版本号（标签、说明与安装包文件名），并重新在合并后的 `main` 上打包生成附件（打包体积受时间戳影响可能相差几十字节，以实际文件哈希为准）。
 - 安装包（`release/*.exe`）不进入 Git 历史（已在 `.gitignore` 中排除），需要分发时上传到 **GitHub Releases** 作为附件。
 - 如果只想给第一版打补丁（不引入 develop 上的新功能）：`git switch -c hotfix/v1.0.1 v1.0.0` → 修复 → 运行验证 → `git switch main` 合并并打 `v1.0.1` 标签。
 
